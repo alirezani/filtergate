@@ -1,0 +1,173 @@
+# FilterGate — روتر شفاف ضد فیلتر با پنل وب
+
+روتر نرم‌افزاری لینوکسی با **دو کارت شبکه**: کارت WAN به اینترنت، کارت LAN به شبکه داخلی.
+کل ترافیک کلاینت‌ها بدون هیچ تنظیمی روی گوشی/لپ‌تاپ از تونل عبور می‌کند.
+
+- **هسته:** Xray-core — همیشه آخرین نسخه از گیت‌هاب، با به‌روزرسانی خودکار روزانه
+- **پروتکل‌ها:** VLESS (Reality / WS / gRPC / TLS)، VMess، Trojan، Shadowsocks
+- **ساب‌اسکرایب:** آدرس ساب را بدهید، لینک‌ها خودکار گرفته و پینگ می‌شوند
+- **سایفون:** خروجی جایگزین با انتخاب کشور و تنظیم دستی/اتوماتیک IP لبه
+- **شبکه:** انتخاب دستی/اتوماتیک IP و DNS، نقش‌دهی و تغییر نام کارت‌ها
+- **Wi-Fi:** حالت اکسس‌پوینت کامل (SSID، رمز، باند، کانال، کشور، جداسازی کلاینت)
+- **VPN سیستمی:** OpenVPN، WireGuard، L2TP/IPsec، SSTP، OpenConnect، VPN Gate
+- **Cloudflare WARP:** ثبت‌نام رایگان و اجرا به‌عنوان خروجی Xray
+- **تشخیص خودکار شبکه:** `detect-net.sh` — WAN/LAN/Wi-Fi و IP را خودش پیدا می‌کند
+- **داشبورد:** نمودار زنده ترافیک + مصرف CPU/RAM/دما + پینگ آزاد + آپدیت سیستم‌عامل
+- **پنل:** Flask، کاربر غیر-root، sudoers محدود، تم روشن/تاریک، فیلتر و جستجوی لینک
+
+---
+
+## نصب با یک دستور
+
+```bash
+tar xzf filtergate.tar.gz
+cd filtergate
+sudo bash install.sh
+```
+
+اسکریپت خودش: توزیع را تشخیص می‌دهد، پکیج‌ها را نصب می‌کند، IP forwarding را روشن می‌کند،
+آخرین Xray را از گیت‌هاب می‌آورد، venv پنل را می‌سازد، سرویس‌های systemd را نصب می‌کند
+و در پایان **رمز ادمین را یک بار** چاپ می‌کند.
+
+### پیش از نصب (اختیاری)
+
+نام کارت‌ها را ببینید و اگر eth0/eth1 نیستند، `config.env` را ویرایش کنید:
+
+```bash
+ip -br link
+nano config.env      # WAN_IF / LAN_IF / LAN_IP / WIFI_IF
+```
+
+پشتیبانی: Debian/Ubuntu (apt)، Fedora/RHEL (dnf/yum)، Arch (pacman)
+
+---
+
+## بعد از نصب
+
+| کار | کجا |
+|---|---|
+| ورود به پنل | `http://192.168.10.1:8080` — کاربر `admin` |
+| نقش‌دهی کارت‌ها | پنل → **کارت‌های شبکه** |
+| IP و DNS دستی/اتوماتیک | همان صفحه، کارت‌های WAN و LAN |
+| تغییر نام کارت‌ها | ستون «نام نمایشی» |
+| اکسس‌پوینت | پنل → **Wi-Fi و اکسس‌پوینت** |
+| افزودن لینک | پنل → **لینک‌ها و پینگ** |
+| افزودن ساب | پنل → **ساب‌اسکرایب** |
+| انتخاب خروجی | پنل → **خروجی‌ها** → «پینگ همه» → «انتخاب خودکار بهترین» |
+| کشور/لبه سایفون | پنل → **هسته Xray** → بخش‌های سایفون |
+| VPN (OpenVPN/L2TP/SSTP/OpenConnect/VPN Gate) | پنل → **VPN** |
+| Cloudflare WARP | پنل → **VPN** → کارت WARP → «ثبت» |
+| مصرف CPU/RAM و دمای سیستم | پنل → **داشبورد** |
+| پینگ آزاد به هر آدرس | پنل → **داشبورد** → «پینگ آزاد» |
+| آپدیت سیستم‌عامل | پنل → **داشبورد** → «آپدیت سیستم‌عامل» |
+| فیلتر/جستجوی لینک‌ها | پنل → **لینک‌ها و پینگ** → نوار فیلتر |
+| تم روشن/تاریک | دکمه ☾/☀ در هدر پنل |
+
+### تشخیص خودکار کارت‌های شبکه
+
+اگر نمی‌دانید کارت‌هایتان چه نامی دارند (`eth0`، `enp1s0`، `enp2s0`…):
+
+```bash
+sudo bash /opt/filtergate/detect-net.sh          # فقط نمایش
+sudo bash /opt/filtergate/detect-net.sh --apply  # نوشتن در config.env
+```
+
+اسکریپت WAN را با default route، IP عمومی، لینک فعال یا اولین کارت پیدا می‌کند،
+LAN را کارت اترنت دوم می‌گذارد، `LAN_IP` را بدون تداخل با شبکه‌های موجود انتخاب می‌کند
+و هشدار می‌دهد اگر کابل قطع است یا کارت دوم وجود ندارد. `install.sh` خودش آن را اجرا می‌کند.
+
+### تنظیم کلاینت‌ها
+
+روی هر دستگاه، در تنظیمات شبکه:
+
+```
+Gateway : 192.168.10.1
+DNS     : 192.168.10.1
+```
+
+یا کابل را به کارت LAN بزنید و DHCP را روی «خودکار» بگذارید.
+
+---
+
+## ساختار نصب
+
+```
+/opt/filtergate/
+├── config.env           # تنظیمات اصلی
+├── xray.json            # کانفیگ هسته (از پنل ساخته می‌شود)
+├── psiphon.config       # کانفیگ سایفون
+├── psiphon_edges.json   # لیست IPهای لبه سایفون
+├── network.json         # نقش/نام/IP کارت‌ها
+├── wifi.json            # تنظیمات اکسس‌پوینت
+├── links.json           # لینک‌های ذخیره‌شده
+├── subscriptions.json   # ساب‌اسکرایب‌ها
+├── active_outbound.json # خروجی فعال
+├── panel_auth.json      # کاربران پنل (هش)
+├── setup-net.sh         # قواعد iptables / NAT / dnsmasq
+├── detect-net.sh        # تشخیص خودکار کارت‌ها و IP
+├── vpn.json             # پروفایل‌های VPN
+├── warp_keys.json       # کلیدهای Cloudflare WARP (۶۰۰)
+├── vpn/                 # فایل‌های .ovpn و .conf
+├── lib/
+│   ├── xray_manager.py  # نصب/به‌روزرسانی Xray، پارس لینک، پینگ، سایفون
+│   ├── net_manager.py   # کارت‌های شبکه، IP/DNS، Wi-Fi و اکسس‌پوینت
+│   ├── vpn_manager.py   # OpenVPN، WireGuard، L2TP، SSTP، OpenConnect، VPN Gate
+│   └── autoupdate.py    # به‌روزرسانی روزانه هسته
+├── panel/               # اپ Flask + قالب
+├── venv/                # پایتون پنل
+├── logs/                # لاگ‌ها
+└── clients/             # وایت‌لیست IP کلاینت‌ها
+```
+
+## سرویس‌ها
+
+```bash
+systemctl status filtergate-xray filtergate-panel
+systemctl status redsocks dnsmasq hostapd
+systemctl list-timers filtergate-xray-update.timer
+```
+
+## مسیر ترافیک
+
+```
+کلاینت → LAN → iptables REDIRECT → redsocks → SOCKS5 (Xray یا سایفون) → اینترنت
+DNS    → dnsmasq (53) → stub (53053) → TCP upstream  (بدون نشتی DNS)
+```
+
+---
+
+## عیب‌یابی
+
+| مشکل | بررسی |
+|---|---|
+| پنل باز نمی‌شود | `systemctl status filtergate-panel` و `journalctl -u filtergate-panel -n 50` |
+| اینترنت کلاینت‌ها قطع است | `systemctl status redsocks` و `ss -lntp \| grep 1080` |
+| هسته بالا نمی‌آید | `tail -50 /opt/filtergate/logs/xray.log` |
+| اکسس‌پوینت کار نمی‌کند | `systemctl status hostapd` و `iw dev` |
+| به‌روزرسانی خودکار | `tail -20 /opt/filtergate/logs/autoupdate.log` |
+
+اعمال مجدد قواعد شبکه:
+
+```bash
+sudo /opt/filtergate/setup-net.sh
+```
+
+## حذف نصب
+
+```bash
+sudo systemctl disable --now filtergate-xray filtergate-panel \
+     filtergate-xray-update.timer redsocks dnsmasq hostapd
+sudo rm -rf /opt/filtergate /etc/sudoers.d/filtergate \
+     /etc/systemd/system/filtergate-*.{service,timer} \
+     /etc/dnsmasq.d/filtergate*.conf /etc/hostapd/filtergate.conf
+sudo systemctl daemon-reload
+```
+
+---
+
+## امنیت
+
+- پنل با کاربر `fgpanel` (بدون shell) اجرا می‌شود.
+- دستورات root فقط از طریق فهرست بسته‌ی `ALLOWED_SUDO` و sudoers محدود اجرا می‌شوند.
+- رمزها با `werkzeug` هش می‌شوند؛ `panel_secret` با دسترسی ۶۰۰ ذخیره می‌شود.
+- پنل روی HTTP ساده است؛ برای اینترنت باز، پشت VPN یا با `PANEL_DOMAIN` و reverse proxy بگذارید.

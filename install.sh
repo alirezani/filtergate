@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# ============================================================
+#  FilterGate - نصب کامل با یک دستور
+#  sudo bash install.sh
+# ============================================================
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEST="/opt/filtergate"
+
+c_red()   { printf "\033[1;31m%s\033[0m\n" "$*"; }
+c_green() { printf "\033[1;32m%s\033[0m\n" "$*"; }
+c_cyan()  { printf "\033[1;36m%s\033[0m\n" "$*"; }
+step()    { c_cyan "▶ $*"; }
+ok()      { c_green "  ✓ $*"; }
+warn()    { printf "\033[1;33m  ! %s\033[0m\n" "$*"; }
+err()     { c_red   "  ✗ $*"; }
+
+[[ $EUID -eq 0 ]] || { err "این اسکریپت باید با root اجرا شود"; exit 1; }
+
+# ---------- تشخیص توزیع ----------
+step "تشخیص سیستم عامل"
+if command -v apt-get >/dev/null; then
+    PKG=apt
+elif command -v dnf >/dev/null; then
+    PKG=dnf
+elif command -v yum >/dev/null; then
+    PKG=yum
+elif command -v pacman >/dev/null; then
+    PKG=pacman
+else
+    err "توزیع پشتیبانی نشده"; exit 1
+fi
+ok "توزیع: $PKG"
+
+# ---------- نصب پکیج ها ----------
+step "نصب پیش‌نیازها"
+if [[ "$PKG" == "apt" ]]; then
+    apt-get update -y -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        iptables iproute2 curl unzip jq python3 python3-pip python3-venv \
+        net-tools conntrack dnsmasq redsocks hostapd iw wireless-tools \
+        openvpn wireguard-tools openconnect sstp-client \
+        strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp
+elif [[ "$PKG" == "dnf" || "$PKG" == "yum" ]]; then
+    $PKG install -y -q iptables iproute curl unzip jq python3 python3-pip \
+        net-tools conntrack-tools dnsmasq redsocks hostapd iw \
+        openvpn wireguard-tools openconnect strongswan xl2tpd ppp
+else
+    pacman -Sy --noconfirm iptables iproute2 curl unzip jq python python-pip \
+        net-tools conntrack-tools dnsmasq redsocks hostapd iw \
+        openvpn wireguard-tools openconnect strongswan xl2tpd ppp
+fi
+ok "پکیج ها نصب شدند"
+
+# ---------- sysctl ----------
+step "فعال‌سازی IP forwarding"
+cat > /etc/sysctl.d/99-filtergate.conf <<'EOF'
+net.ipv4.ip_forward=1
+net.ipv4.conf.all.src_valid_mark=1
+net.ipv4.conf.all.route_localnet=1
+net.ipv6.conf.all.forwarding=1
+EOF
+sysctl --system >/dev/null 2>&1 || sysctl -p /etc/sysctl.d/99-filtergate.conf
+ok "sysctl اعمال شد"
+
+# ---------- ساختار پوشه ----------
+step "ساخت ساختار پوشه در $DEST"
+mkdir -p "$DEST"/{panel/templates,panel/static,lib,logs,clients,ssl}
+cp -r "$SRC_DIR/panel/"*   "$DEST/panel/"
+cp    "$SRC_DIR/lib/"*     "$DEST/lib/"
+cp    "$SRC_DIR/config.env"     "$DEST/config.env"
+cp    "$SRC_DIR/setup-net.sh"   "$DEST/setup-net.sh"
+cp    "$SRC_DIR/redsocks.conf"  /etc/redsocks.conf
+cp    "$SRC_DIR/psiphon.config" "$DEST/psiphon.config"
+cp    "$SRC_DIR/detect-net.sh"   "$DEST/detect-net.sh"
+chmod +x "$DEST/setup-net.sh"
+chmod +x "$DEST/lib/"*.py
+mkdir -p /etc/hostapd /etc/dnsmasq.d /etc/wireguard "$DEST/vpn"
+ok "ساختار آماده"
+
+# ---------- venv پنل ----------
+step "نصب Flask در venv"
+python3 -m venv "$DEST/venv"
+"$DEST/venv/bin/pip" -q install --upgrade pip
+"$DEST/venv/bin/pip" -q install flask werkzeug gunicorn
+ok "پنل آماده"
+
+# ---------- کاربر غیر-root ----------
+step "ساخت کاربر fgpanel"
+if ! id -u fgpanel >/dev/null 2>&1; then
+    useradd -r -s /usr/sbin/nologin fgpanel
+fi
+chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib"
+chown root:fgpanel "$DEST/config.env" 2>/dev/null || true
+chmod 640 "$DEST/config.env"
+ok "کاربر ساخته شد"
+
+# ---------- تشخیص خودکار کارت‌های شبکه ----------
+step "تشخیص خودکار کارت‌های شبکه"
+if [[ -x "$DEST/detect-net.sh" ]] || [[ -f "$DEST/detect-net.sh" ]]; then
+    chmod +x "$DEST/detect-net.sh"
+    bash "$DEST/detect-net.sh" --apply || warn "تشخیص خودکار کامل نشد — دستی تنظیم کنید"
+    ok "WAN/LAN/Wi-Fi و LAN_IP در config.env تنظیم شد"
+else
+    warn "detect-net.sh پیدا نشد — WAN_IF/LAN_IF را دستی بگذارید"
+fi
+
+# ---------- نصب Xray (آخرین نسخه) ----------
+step "نصب هسته Xray (آخرین نسخه از گیت‌هاب)"
+XRAY_MSG=$("$DEST/venv/bin/python" -c "
+import sys; sys.path.insert(0,'$DEST/lib')
+import xray_manager as xm
+r = xm.install_or_update(force=True)
+print(r.get('msg') or '')
+" 2>&1 | tail -1)
+if [[ -x /usr/local/bin/xray ]]; then
+    ok "$XRAY_MSG"
+else
+    warn "$XRAY_MSG — بعداً از پنل «بررسی و به‌روزرسانی» را بزنید"
+fi
+
+# ---------- کانفیگ اولیه Xray ----------
+if [[ ! -f "$DEST/xray.json" ]]; then
+    cat > "$DEST/xray.json" <<'EOF'
+{
+  "log": { "loglevel": "warning", "error": "/opt/filtergate/logs/xray.log" },
+  "inbounds": [
+    { "tag": "socks-in", "listen": "127.0.0.1", "port": 1080, "protocol": "socks",
+      "settings": { "udp": true, "auth": "noauth" } },
+    { "tag": "http-in", "listen": "127.0.0.1", "port": 1081, "protocol": "http", "settings": {} }
+  ],
+  "outbounds": [ { "tag": "direct", "protocol": "freedom" } ]
+}
+EOF
+    chown root:fgpanel "$DEST/xray.json"
+    chmod 640 "$DEST/xray.json"
+    ok "کانفیگ اولیه xray.json ساخته شد"
+fi
+
+# ---------- sudoers ----------
+step "پیکربندی sudoers محدود"
+cat > /etc/sudoers.d/filtergate <<'EOF'
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-xray
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-xray
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-xray
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-xray
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-psiphon
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-psiphon
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start redsocks
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop redsocks
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart redsocks
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart dnsmasq
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/setup-net.sh
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/detect-net.sh *
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start hostapd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop hostapd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart hostapd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active hostapd
+fgpanel ALL=(root) NOPASSWD: /sbin/dhclient *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/dhclient *
+# --- VPN (OpenVPN / WireGuard / L2TP / SSTP / OpenConnect) ---
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/openvpn *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/openvpn *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/wg-quick *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/wg-quick *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/wg *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/openconnect *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/openconnect *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/sstpc *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/sstpc *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/ipsec *
+fgpanel ALL=(root) NOPASSWD: /usr/bin/ipsec *
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart xl2tpd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start xl2tpd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop xl2tpd
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart strongswan-starter
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart strongswan
+fgpanel ALL=(root) NOPASSWD: /bin/pkill -f fgovpn-*
+fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f fgovpn-*
+fgpanel ALL=(root) NOPASSWD: /bin/pkill -f sstpc
+fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f sstpc
+fgpanel ALL=(root) NOPASSWD: /bin/pkill -f openconnect
+fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f openconnect
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/vpn/* /etc/wireguard/*
+fgpanel ALL=(root) NOPASSWD: /bin/mkdir -p /etc/wireguard
+fgpanel ALL=(root) NOPASSWD: /sbin/ip addr *
+fgpanel ALL=(root) NOPASSWD: /sbin/ip route *
+fgpanel ALL=(root) NOPASSWD: /sbin/ip link *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/iw *
+EOF
+chmod 440 /etc/sudoers.d/filtergate
+visudo -c -f /etc/sudoers.d/filtergate >/dev/null || { err "sudoers نامعتبر"; exit 1; }
+ok "sudoers نوشته شد"
+
+# ---------- systemd ----------
+step "نصب سرویس‌های systemd"
+cp "$SRC_DIR/xray.service"        /etc/systemd/system/filtergate-xray.service
+cp "$SRC_DIR/psiphon.service"     /etc/systemd/system/filtergate-psiphon.service
+cp "$SRC_DIR/panel.service"       /etc/systemd/system/filtergate-panel.service
+cp "$SRC_DIR/xray-update.service" /etc/systemd/system/filtergate-xray-update.service
+cp "$SRC_DIR/xray-update.timer"   /etc/systemd/system/filtergate-xray-update.timer
+systemctl daemon-reload
+
+# hostapd پیش‌فرض غیرفعال است تا در حالت کلاینت تداخل نکند
+systemctl disable hostapd >/dev/null 2>&1 || true
+
+systemctl enable redsocks
+systemctl enable filtergate-xray
+systemctl enable filtergate-panel
+systemctl enable --now filtergate-xray-update.timer
+systemctl start filtergate-panel
+ok "سرویس ها نصب و فعال شدند"
+
+# ---------- رمز ادمین ----------
+step "ساخت رمز ادمین پنل"
+ADMIN_PASS=""
+if [[ ! -f "$DEST/panel_auth.json" ]]; then
+    ADMIN_PASS=$("$DEST/venv/bin/python" - <<'PY'
+import secrets, json
+from werkzeug.security import generate_password_hash
+pw = "admin-" + secrets.token_urlsafe(9)
+json.dump({"admin": generate_password_hash(pw)}, open("/opt/filtergate/panel_auth.json", "w"))
+print(pw)
+PY
+)
+    chown fgpanel:fgpanel "$DEST/panel_auth.json"
+    chmod 640 "$DEST/panel_auth.json"
+    ok "رمز ادمین ساخته شد"
+else
+    ok "رمز ادمین قبلاً وجود دارد"
+fi
+
+# ---------- بررسی نهایی ----------
+step "بررسی نهایی نصب"
+if [[ -x /usr/local/bin/xray ]]; then
+    ok "Xray: $(/usr/local/bin/xray version 2>/dev/null | head -1)"
+else
+    warn "Xray نصب نشده"
+fi
+systemctl is-active --quiet filtergate-panel && ok "پنل در حال اجراست" || err "پنل در حال اجرا نیست"
+systemctl is-active --quiet filtergate-xray  && ok "هسته Xray در حال اجراست" || warn "هنوز خروجی انتخاب نشده (طبیعی است)"
+
+LAN_IP=$(grep -E '^LAN_IP=' "$DEST/config.env" | cut -d= -f2)
+echo
+c_green "════════════════════════════════════════════════════"
+c_green "  ✅ نصب کامل شد"
+c_green "════════════════════════════════════════════════════"
+echo
+printf "  پنل وب:     http://%s:8080\n" "$LAN_IP"
+echo  "  نام کاربری: admin"
+if [[ -n "$ADMIN_PASS" ]]; then
+    printf "  رمز ادمین:  %s\n" "$ADMIN_PASS"
+    echo  "              (فقط یک بار نمایش داده می‌شود)"
+fi
+echo
+cat <<EOF
+  مراحل بعدی:
+    1)  sudo nano ${DEST}/config.env     (WAN_IF / LAN_IF را درست کنید)
+    2)  پنل → تب «لینک‌ها و پینگ» → لینک vless/vmess/trojan را اضافه کنید
+        یا تب «ساب‌اسکرایب» → آدرس ساب خود را وارد کنید
+    3)  تب «کارت‌های شبکه» → نقش WAN/LAN را به کارت‌ها بدهید و IP/DNS را تنظیم کنید
+    4)  تب «Wi-Fi و اکسس‌پوینت» → در صورت وجود کارت Wi-Fi، اکسس‌پوینت را روشن کنید
+    5)  تب «خروجی‌ها» → «پینگ همه» → «انتخاب خودکار بهترین»
+
+  آدرس کلاینت‌ها:
+    Gateway: ${LAN_IP}
+    DNS:     ${LAN_IP}
+
+  دستورات مفید:
+    systemctl status filtergate-xray filtergate-panel
+    tail -f ${DEST}/logs/xray.log
+    ${DEST}/venv/bin/python ${DEST}/lib/xray_manager.py status
+
+EOF
+c_green "════════════════════════════════════════════════════"

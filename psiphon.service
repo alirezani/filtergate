@@ -1,0 +1,15 @@
+[Unit]
+Description=FilterGate Psiphon (خروجی جایگزین)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/psiphon-tunnel-core -config /opt/filtergate/psiphon.config
+Restart=always
+RestartSec=10
+StandardOutput=append:/opt/filtergate/logs/psiphon.log
+StandardError=append:/opt/filtergate/logs/psiphon.log
+
+[Install]
+WantedBy=multi-user.target

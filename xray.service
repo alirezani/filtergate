@@ -1,0 +1,19 @@
+[Unit]
+Description=FilterGate Xray Core
+After=network-online.target redsocks.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/opt/filtergate/setup-net.sh
+ExecStart=/usr/local/bin/xray run -c /opt/filtergate/xray.json
+ExecStopPost=-/bin/sh -c 'iptables -t nat -F FG_OUTPUT 2>/dev/null; iptables -t mangle -F FG_PREROUTING 2>/dev/null'
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/filtergate/logs/xray-console.log
+StandardError=append:/opt/filtergate/logs/xray-console.log
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

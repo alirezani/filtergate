@@ -1,0 +1,9 @@
+[Unit]
+Description=FilterGate Xray auto-update (daily)
+Documentation=https://github.com/XTLS/Xray-core
+
+[Service]
+Type=oneshot
+ExecStart=/opt/filtergate/venv/bin/python /opt/filtergate/lib/autoupdate.py
+StandardOutput=append:/opt/filtergate/logs/autoupdate.log
+StandardError=append:/opt/filtergate/logs/autoupdate.log

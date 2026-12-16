@@ -1,0 +1,1882 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FilterGate Panel</title>
+<style>
+  :root{
+    --bg:#070b10; --card:#0f1620; --card2:#131d29; --line:#1e2a38; --tx:#e8eef6; --mut:#7d8b9c;
+    --green:#2ee6a8; --red:#ff5c5c; --blue:#4ea1ff; --amber:#ffb020; --purple:#a78bfa;
+    --glow:0 0 0 1px rgba(78,161,255,.15), 0 8px 32px -8px rgba(0,0,0,.6);
+    --hdr:rgba(15,22,32,.85); --navbg:rgba(15,22,32,.6); --hover:#16212e;
+    --hover2:#1b2837; --hover3:#2b3d52; --track:#16212e; --shadow:rgba(0,0,0,.5);
+    --inset:#0a1119; --panel:#0e1720; --panel2:#0b1218; --tag:#1b2735; --toastbg:#12362b;
+  }
+  html[data-theme="light"]{
+    --bg:#f4f7fb; --card:#ffffff; --card2:#f2f5fa; --line:#dde5ef; --tx:#101a26; --mut:#5d6b7c;
+    --green:#0aa06e; --red:#d93636; --blue:#1668d6; --amber:#b57200; --purple:#7c4dff;
+    --glow:0 1px 2px rgba(16,26,38,.06), 0 8px 24px -12px rgba(16,26,38,.25);
+    --hdr:rgba(255,255,255,.9); --navbg:#fbfcfe; --hover:#eef3fa;
+    --hover2:#e8eff8; --hover3:#d6e2f2; --track:#e8eff8; --shadow:rgba(16,26,38,.18);
+    --inset:#f7f9fc; --panel:#ffffff; --panel2:#f4f7fb; --tag:#e8eff8; --toastbg:#e6f7ef;
+  }
+  html[data-theme="light"] body{background-image:
+    radial-gradient(900px 500px at 90% -10%, rgba(22,104,214,.07), transparent 60%),
+    radial-gradient(700px 400px at 5% 110%, rgba(10,160,110,.06), transparent 60%)}
+  html[data-theme="light"] nav button.active{color:#0b1220}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,Tahoma,sans-serif;background:var(--bg);color:var(--tx);margin:0;
+       background-image:radial-gradient(900px 500px at 90% -10%, rgba(78,161,255,.07), transparent 60%),
+                        radial-gradient(700px 400px at 5% 110%, rgba(46,230,168,.05), transparent 60%);
+       background-attachment:fixed}
+  header{display:flex;align-items:center;gap:14px;padding:14px 22px;background:var(--hdr);
+         backdrop-filter:blur(12px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.3px;
+            background:linear-gradient(90deg,var(--blue),var(--green));-webkit-background-clip:text;
+            background-clip:text;color:transparent}
+  header .spacer{flex:1}
+  header a{color:var(--mut);text-decoration:none;font-size:13px}
+  header a:hover{color:var(--tx)}
+  .wrap{display:grid;grid-template-columns:230px 1fr;min-height:calc(100vh - 55px)}
+  nav{background:var(--navbg);border-left:1px solid var(--line);padding:14px 10px}
+  nav button{width:100%;text-align:right;background:transparent;border:0;color:var(--mut);
+             padding:10px 13px;border-radius:9px;cursor:pointer;font-size:13.5px;margin-bottom:3px;
+             font-family:inherit;display:flex;align-items:center;gap:9px;transition:.15s}
+  nav button:hover{background:var(--hover);color:var(--tx)}
+  nav button.active{background:linear-gradient(90deg,rgba(78,161,255,.18),transparent);
+                    color:#fff;box-shadow:inset 2px 0 0 var(--blue)}
+  nav .ico{width:16px;text-align:center;opacity:.9}
+  nav .sec{font-size:10.5px;color:var(--mut);padding:14px 13px 6px;letter-spacing:.6px}
+  main{padding:22px;overflow:auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;
+        margin-bottom:16px;box-shadow:var(--glow)}
+  .card h2{font-size:13px;margin:0 0 14px;color:var(--mut);font-weight:600;letter-spacing:.4px;
+           display:flex;align-items:center;gap:8px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+  .stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:14px;
+        position:relative;overflow:hidden}
+  .stat::before{content:'';position:absolute;inset:0 0 auto 0;height:2px;
+                background:linear-gradient(90deg,var(--blue),transparent)}
+  .stat .k{font-size:11px;color:var(--mut);margin-bottom:6px;letter-spacing:.3px}
+  .stat .v{font-size:17px;font-weight:700}
+  .badge{padding:3px 11px;border-radius:99px;font-size:11.5px;display:inline-flex;align-items:center;
+         gap:5px;font-weight:600}
+  .badge::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+  .on{background:rgba(46,230,168,.12);color:var(--green)}
+  .off{background:rgba(255,92,92,.12);color:var(--red)}
+  .warn{background:rgba(255,176,32,.12);color:var(--amber)}
+  .info{background:rgba(78,161,255,.12);color:var(--blue)}
+  button{cursor:pointer;border-radius:9px;border:1px solid var(--line);background:var(--card2);
+         color:var(--tx);padding:9px 15px;font-size:13px;font-family:inherit;font-weight:500;
+         transition:.15s;white-space:nowrap}
+  button:hover{background:var(--hover2);border-color:var(--hover3)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:linear-gradient(180deg,#2ea043,#1a7f37);border-color:#2ea043;color:#fff}
+  button.primary:hover{filter:brightness(1.12)}
+  button.danger{background:rgba(255,92,92,.12);border-color:rgba(255,92,92,.4);color:var(--red)}
+  button.danger:hover{background:rgba(255,92,92,.22)}
+  button.ghost{background:transparent}
+  button.sm{padding:5px 10px;font-size:12px;border-radius:7px}
+  input,textarea,select{font-family:inherit;font-size:13px;background:var(--inset);border:1px solid var(--line);
+                 color:var(--tx);border-radius:9px;padding:9px 12px;transition:.15s}
+  input:focus,textarea:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(78,161,255,.12)}
+  textarea{width:100%;height:340px;font-family:ui-monospace,monospace;direction:ltr;text-align:left;
+           line-height:1.55;font-size:12px}
+  pre{background:var(--inset);border:1px solid var(--line);padding:14px;border-radius:10px;
+      overflow:auto;max-height:360px;direction:ltr;text-align:left;font-size:11.5px;color:#b9c6d4;
+      font-family:ui-monospace,monospace;line-height:1.6;margin:0}
+  .muted{color:var(--mut);font-size:12px}
+  canvas{width:100%;height:170px;display:block}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{padding:11px 10px;text-align:right;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{color:var(--mut);font-weight:600;font-size:11px;letter-spacing:.4px}
+  tbody tr{transition:.12s}
+  tbody tr:hover{background:rgba(78,161,255,.04)}
+  tbody tr.active-row{background:rgba(46,230,168,.06);box-shadow:inset 2px 0 0 var(--green)}
+  .toast{position:fixed;bottom:22px;left:22px;background:var(--toastbg);border:1px solid var(--green);
+         color:#d6ffee;padding:11px 18px;border-radius:10px;font-size:13px;opacity:0;
+         transform:translateY(8px);transition:.25s;pointer-events:none;z-index:99;max-width:420px}
+  .toast.show{opacity:1;transform:translateY(0)}
+  .toast.err{background:#3a1414;border-color:var(--red);color:#ffd9d9}
+  html[data-theme="light"] .toast{color:#0a3a25}
+  html[data-theme="light"] .toast.err{color:#7a1c1c;background:#fdeaea}
+  .spinner{display:inline-block;width:12px;height:12px;border:2px solid rgba(255,255,255,.25);
+           border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .pill{display:inline-block;padding:2px 8px;border-radius:6px;font-size:10.5px;font-weight:700;
+        letter-spacing:.4px;text-transform:uppercase}
+  .p-vless{background:rgba(167,139,250,.15);color:var(--purple)}
+  .p-vmess{background:rgba(78,161,255,.15);color:var(--blue)}
+  .p-trojan{background:rgba(255,92,92,.15);color:var(--red)}
+  .p-ss{background:rgba(255,176,32,.15);color:var(--amber)}
+  .lat{font-family:ui-monospace,monospace;font-weight:600;font-size:12.5px}
+  .lat.good{color:var(--green)} .lat.mid{color:var(--amber)} .lat.bad{color:var(--red)}
+  .bar{height:5px;border-radius:99px;background:var(--track);overflow:hidden;margin-top:7px}
+  .bar>i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--blue),var(--green));
+         transition:width .4s}
+  .empty{text-align:center;padding:34px 16px;color:var(--mut);font-size:13px}
+  .empty b{display:block;color:var(--tx);font-size:14px;margin-bottom:6px}
+  .tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:0}
+  .tabs button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;
+               color:var(--mut);padding:9px 14px;font-size:13px}
+  .tabs button.active{color:var(--tx);border-bottom-color:var(--blue)}
+  .kv{display:grid;grid-template-columns:110px 1fr;gap:7px 12px;font-size:12.5px}
+  .kv .k{color:var(--mut)}
+  .kv .v{font-family:ui-monospace,monospace;direction:ltr;text-align:left;word-break:break-all}
+  .cdn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+  .cdn-item{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px}
+  .cdn-item .nm{font-size:12.5px;font-weight:600;margin-bottom:4px}
+  .cdn-item .dm{font-size:11px;color:var(--mut);direction:ltr;text-align:left;
+                font-family:ui-monospace,monospace}
+  /* ---------- system gauges ---------- */
+  .sys-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+  .gauge{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .gauge .top{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:9px}
+  .gauge .t{font-size:11.5px;color:var(--mut);letter-spacing:.3px}
+  .gauge .pct{font-size:19px;font-weight:800;font-family:ui-monospace,monospace}
+  .gauge .sub{font-size:11px;color:var(--mut);margin-top:7px;font-family:ui-monospace,monospace;
+              direction:ltr;text-align:left}
+  .gbar{height:9px;border-radius:99px;background:var(--track);overflow:hidden}
+  .gbar>i{display:block;height:100%;border-radius:99px;transition:width .5s,background .5s;
+          background:linear-gradient(90deg,var(--green),var(--blue))}
+  .gbar.hi>i{background:linear-gradient(90deg,var(--amber),var(--red))}
+  .upd-box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;
+           font-size:12px;max-height:220px;overflow:auto;white-space:pre-wrap;direction:ltr;
+           text-align:left;font-family:ui-monospace,monospace;color:var(--mut)}
+  .ping-res{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-top:12px}
+
+  /* ---------- network / wifi ---------- */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+  .fld{margin-bottom:11px}
+  .fld label{display:block;font-size:11.5px;color:var(--mut);margin-bottom:5px}
+  .fld input,.fld select{width:100%}
+  .chk{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--mut);cursor:pointer}
+  .chk input{width:auto;margin:0}
+  .if-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px}
+  .ifc{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:13px 14px}
+  .ifc.role-wan{border-color:rgba(78,161,255,.55)}
+  .ifc.role-lan{border-color:rgba(61,220,151,.55)}
+  .ifc.role-wifi{border-color:rgba(255,176,32,.55)}
+  .ifc .nm{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:7px}
+  .ifc .real{font-size:10.5px;color:var(--mut);font-family:ui-monospace,monospace;margin-top:2px}
+  .ifc .meta{font-size:11.5px;color:var(--mut);margin-top:9px;line-height:1.8;font-family:ui-monospace,monospace}
+  .ifc .tag{font-size:9.5px;padding:2px 7px;border-radius:20px;background:var(--tag);color:var(--mut);
+            font-weight:700;letter-spacing:.4px}
+  .ifc.role-wan .tag{background:rgba(78,161,255,.18);color:#8dc2ff}
+  .ifc.role-lan .tag{background:rgba(61,220,151,.18);color:#7cf0be}
+  .ifc.role-wifi .tag{background:rgba(255,176,32,.18);color:#ffd07a}
+  .if-list{display:grid;gap:10px}
+  .ifrow{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr 1fr auto;gap:10px;align-items:center;
+         background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 13px}
+  @media(max-width:1000px){.ifrow{grid-template-columns:1fr 1fr}}
+  .ifrow .lbl{font-size:10.5px;color:var(--mut);margin-bottom:3px}
+  .ifrow select,.ifrow input{font-size:12px;padding:6px 8px}
+  .rate-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+  @media(max-width:760px){.rate-grid{grid-template-columns:1fr}}
+  .rate{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .rate .t{font-size:11px;color:var(--mut);display:flex;align-items:center;gap:6px}
+  .rate .v{font-size:15px;font-weight:700;margin-top:5px;font-family:ui-monospace,monospace}
+  .rate .v small{font-size:10.5px;color:var(--mut);font-weight:400}
+  .lg{font-size:11.5px;color:var(--mut);display:flex;align-items:center;gap:6px}
+  .lg i{width:9px;height:9px;border-radius:3px;display:inline-block}
+  .pre{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:12px;
+       font-size:11.5px;overflow:auto;max-height:340px;font-family:ui-monospace,monospace;color:var(--mut)}
+
+</style>
+</head>
+<body>
+
+{% if login %}
+<div style="max-width:390px;margin:90px auto;background:var(--card);border:1px solid var(--line);
+            border-radius:16px;padding:28px;box-shadow:var(--glow)">
+  <h1 style="font-size:19px;margin:0 0 4px;background:linear-gradient(90deg,var(--blue),var(--green));
+             -webkit-background-clip:text;background-clip:text;color:transparent">FilterGate</h1>
+  <p class="muted" style="margin:0 0 20px">پنل مدیریت تونل و خروجی‌ها</p>
+  <form method="post">
+    <input name="username" placeholder="نام کاربری" style="width:100%;margin-bottom:10px">
+    <input type="password" name="password" placeholder="رمز" style="width:100%;margin-bottom:14px">
+    <button class="primary" style="width:100%">ورود</button>
+  </form>
+  {% if error %}<p style="color:var(--red);margin-top:14px;font-size:13px">{{ error }}</p>{% endif %}
+</div>
+
+{% else %}
+<header>
+  <h1>FilterGate</h1>
+  <span class="muted">{{ user }} · {{ cfg.WAN_IF }} → {{ cfg.LAN_IF }} ({{ cfg.LAN_IP }})</span>
+  <span class="spacer"></span>
+  <span id="hdrCore" class="badge off">هسته</span>
+  <button id="themeBtn" class="sm ghost" onclick="toggleTheme()" title="تغییر روشن/تاریک">☾ تاریک</button>
+  <a href="/logout">خروج</a>
+</header>
+
+<div class="wrap">
+  <nav>
+    <div class="sec">نمای کلی</div>
+    <button data-view="dashboard" class="active"><span class="ico">◉</span> داشبورد</button>
+    <div class="sec">شبکه</div>
+    <button data-view="network"><span class="ico">▦</span> کارت‌های شبکه</button>
+    <button data-view="wifi"><span class="ico">◍</span> Wi-Fi و اکسس‌پوینت</button>
+    <div class="sec">خروجی‌ها</div>
+    <button data-view="outbounds"><span class="ico">⇄</span> خروجی‌ها</button>
+    <button data-view="links"><span class="ico">⛓</span> لینک‌ها و پینگ</button>
+    <button data-view="subs"><span class="ico">↻</span> ساب‌اسکرایب</button>
+    <button data-view="cdn"><span class="ico">☁</span> CDN لبه</button>
+    <button data-view="vpn"><span class="ico">⛨</span> VPN (OpenVPN/L2TP/…)</button>
+    <div class="sec">هسته</div>
+    <button data-view="core"><span class="ico">⚙</span> هسته Xray</button>
+    <button data-view="config"><span class="ico">{}</span> کانفیگ</button>
+    <button data-view="clients"><span class="ico">▤</span> کلاینت‌ها</button>
+    <div class="sec">سیستم</div>
+    <button data-view="logs"><span class="ico">▥</span> لاگ‌ها</button>
+    <button data-view="users"><span class="ico">☺</span> کاربران</button>
+  </nav>
+
+  <main>
+    <!-- ============ داشبورد ============ -->
+    <section id="view-dashboard">
+      <div class="grid" style="margin-bottom:16px">
+        <div class="stat"><div class="k">هسته Xray</div>
+          <div class="v"><span id="st-core" class="badge off">…</span></div></div>
+        <div class="stat"><div class="k">خروجی فعال</div>
+          <div class="v" id="st-active" style="font-size:13px">—</div></div>
+        <div class="stat"><div class="k">خروجی‌های سالم</div>
+          <div class="v" id="st-alive">—</div></div>
+        <div class="stat"><div class="k">Uptime</div>
+          <div class="v" id="st-up" style="font-size:13px">…</div></div>
+      </div>
+      <div class="card">
+        <h2>کارت‌های شبکه فعال</h2>
+        <div class="if-cards" id="ifCards"></div>
+      </div>
+      <div class="card">
+        <h2>ترافیک زنده — LAN / WAN / Wi-Fi</h2>
+        <div class="row" style="gap:18px;margin-bottom:10px">
+          <span class="lg"><i style="background:#4ea1ff"></i>WAN</span>
+          <span class="lg"><i style="background:#3ddc97"></i>LAN</span>
+          <span class="lg"><i style="background:#ffb020"></i>Wi-Fi</span>
+        </div>
+        <canvas id="chart"></canvas>
+        <div class="rate-grid" id="rateGrid"></div>
+      </div>
+      <div class="card">
+        <h2>مصرف منابع سیستم <span class="muted" id="sysAt"></span></h2>
+        <div class="sys-grid">
+          <div class="gauge">
+            <div class="top"><span class="t">پردازنده (CPU)</span>
+              <span class="pct" id="cpuPct">—</span></div>
+            <div class="gbar" id="cpuBar"><i style="width:0%"></i></div>
+            <div class="sub" id="cpuSub">—</div>
+          </div>
+          <div class="gauge">
+            <div class="top"><span class="t">حافظه (RAM)</span>
+              <span class="pct" id="ramPct">—</span></div>
+            <div class="gbar" id="ramBar"><i style="width:0%"></i></div>
+            <div class="sub" id="ramSub">—</div>
+          </div>
+          <div class="gauge">
+            <div class="top"><span class="t">بار سیستم (Load)</span>
+              <span class="pct" id="loadVal" style="font-size:15px">—</span></div>
+            <div class="sub" id="loadSub">1 / 5 / 15 دقیقه</div>
+          </div>
+          <div class="gauge">
+            <div class="top"><span class="t">دمای CPU</span>
+              <span class="pct" id="tempVal" style="font-size:15px">—</span></div>
+            <div class="sub" id="tempSub">در صورت پشتیبانی سخت‌افزار</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>پینگ آزاد</h2>
+        <div class="row" style="margin-bottom:10px">
+          <input id="pingHost" placeholder="آدرس یا دامنه — مثل 1.1.1.1 یا google.com"
+                 style="flex:1;min-width:200px;direction:ltr;text-align:left">
+          <select id="pingCount" style="width:110px">
+            <option value="4">۴ بسته</option>
+            <option value="8">۸ بسته</option>
+            <option value="12">۱۲ بسته</option>
+            <option value="20">۲۰ بسته</option>
+          </select>
+          <button class="primary" onclick="freePing()">پینگ</button>
+          <span class="muted" id="pingMsg"></span>
+        </div>
+        <div class="ping-res" id="pingRes"></div>
+      </div>
+
+      <div class="card">
+        <h2>آپدیت سیستم‌عامل <span class="muted" id="updCount"></span></h2>
+        <div class="row" style="margin-bottom:10px">
+          <button onclick="checkUpdates()">بررسی آپدیت‌ها</button>
+          <button class="primary" onclick="doUpgrade(false)">آپدیت امن</button>
+          <button class="danger" onclick="doUpgrade(true)">آپدیت کامل</button>
+          <span class="muted" id="updMsg"></span>
+        </div>
+        <div class="upd-box" id="updLog" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>کنترل سریع</h2>
+        <div class="row">
+          <button class="primary" onclick="coreAct('start')">روشن</button>
+          <button onclick="coreAct('restart')">ری‌استارت</button>
+          <button class="danger" onclick="coreAct('stop')">خاموش</button>
+          <span style="flex:1"></span>
+          <button class="ghost" onclick="autoBest()">انتخاب بهترین خروجی</button>
+          <button class="ghost" onclick="testTunnel()">تست اتصال</button>
+          <button class="ghost" onclick="restartSvc('net')">اعمال قواعد NAT</button>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ============ کارت‌های شبکه ============ -->
+    <section id="view-network" hidden>
+      <div class="card">
+        <h2>کارت‌های شبکه سرور</h2>
+        <p class="muted" style="margin:0 0 14px">
+          نقش هر کارت را مشخص کنید، IP و DNS را دستی یا اتوماتیک تنظیم کنید،
+          و برای مسیریابی بهتر نام نمایشی بگذارید.
+        </p>
+        <div class="row" style="margin-bottom:14px">
+          <button class="primary" onclick="loadNet()">بازخوانی کارت‌ها</button>
+          <button onclick="applyNat()">اعمال قواعد NAT</button>
+          <span class="muted" id="netMsg"></span>
+        </div>
+        <div class="if-list" id="ifList"></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h2>تنظیم WAN <span class="muted" id="wanName"></span></h2>
+          <div class="fld"><label>حالت</label>
+            <select id="wanMode" onchange="toggleMode('wan')">
+              <option value="auto">اتوماتیک (DHCP)</option>
+              <option value="static">دستی (Static)</option>
+            </select></div>
+          <div id="wanStatic" hidden>
+            <div class="fld"><label>IP</label><input id="wanIp" placeholder="203.0.113.5"></div>
+            <div class="fld"><label>Netmask</label><input id="wanMask" value="24"></div>
+            <div class="fld"><label>Gateway</label><input id="wanGw" placeholder="203.0.113.1"></div>
+          </div>
+          <div class="fld"><label>DNS <span class="muted">(با فاصله یا کاما)</span></label>
+            <input id="wanDns" placeholder="1.1.1.1 8.8.8.8"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="primary" onclick="saveIp('wan')">اعمال روی WAN</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>تنظیم LAN <span class="muted" id="lanName"></span></h2>
+          <div class="fld"><label>حالت</label>
+            <select id="lanMode" onchange="toggleMode('lan')">
+              <option value="static">دستی (Static)</option>
+              <option value="auto">اتوماتیک (DHCP)</option>
+            </select></div>
+          <div id="lanStatic">
+            <div class="fld"><label>IP روتر</label><input id="lanIp" placeholder="192.168.10.1"></div>
+            <div class="fld"><label>Netmask</label><input id="lanMask" value="24"></div>
+          </div>
+          <div class="fld"><label>DNS برای کلاینت‌ها</label>
+            <input id="lanDns" placeholder="خالی = همان IP روتر"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="primary" onclick="saveIp('lan')">اعمال روی LAN</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Wi-Fi و اکسس‌پوینت ============ -->
+    <section id="view-wifi" hidden>
+      <div class="card">
+        <h2>وضعیت Wi-Fi</h2>
+        <div class="row">
+          <span id="apBadge" class="badge off">…</span>
+          <span class="muted" id="wifiIf"></span>
+          <span style="flex:1"></span>
+          <button class="primary" onclick="apAct('start')">روشن کردن اکسس‌پوینت</button>
+          <button onclick="apAct('restart')">ری‌استارت</button>
+          <button class="danger" onclick="apAct('stop')">خاموش</button>
+        </div>
+        <p class="muted" id="apMsg" style="margin-top:12px"></p>
+      </div>
+
+      <div class="card">
+        <h2>تنظیم اکسس‌پوینت</h2>
+        <div class="grid2">
+          <div>
+            <div class="fld"><label>نام شبکه (SSID)</label><input id="apSsid" value="FilterGate"></div>
+            <div class="fld"><label>رمز (حداقل ۸ کاراکتر، خالی = باز)</label>
+              <input id="apPass" type="text" placeholder="********"></div>
+            <div class="fld"><label>کارت Wi-Fi</label>
+              <select id="apIface"></select></div>
+            <div class="fld"><label>کشور</label>
+              <select id="apCountry">
+                <option value="IR">ایران (IR)</option>
+                <option value="US">آمریکا (US)</option>
+                <option value="DE">آلمان (DE)</option>
+                <option value="TR">ترکیه (TR)</option>
+                <option value="AE">امارات (AE)</option>
+              </select></div>
+          </div>
+          <div>
+            <div class="fld"><label>باند</label>
+              <select id="apBand" onchange="onBand()">
+                <option value="2.4">۲.۴ گیگاهرتز</option>
+                <option value="5">۵ گیگاهرتز</option>
+              </select></div>
+            <div class="fld"><label>کانال</label>
+              <select id="apChannel"><option value="auto">خودکار</option></select></div>
+            <div class="fld"><label>پهنای باند</label>
+              <select id="apBw">
+                <option value="20">۲۰ مگاهرتز</option>
+                <option value="40">۴۰ مگاهرتز</option>
+              </select></div>
+            <div class="fld"><label>حداکثر کلاینت</label>
+              <input id="apMax" type="number" value="32" min="1" max="128"></div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:6px;gap:20px">
+          <label class="chk"><input type="checkbox" id="apHidden"> SSID مخفی</label>
+          <label class="chk"><input type="checkbox" id="apIsolate"> جداسازی کلاینت‌ها</label>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="primary" onclick="saveAp()">ذخیره تنظیمات</button>
+          <button class="ghost" onclick="previewAp()">نمایش hostapd.conf</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>اسکن شبکه‌های اطراف</h2>
+        <div class="row" style="margin-bottom:12px">
+          <button onclick="scanWifi()">اسکن</button>
+          <span class="muted" id="scanMsg"></span>
+        </div>
+        <table>
+          <thead><tr><th>SSID</th><th>سیگنال</th><th>باند</th><th>امنیت</th><th></th></tr></thead>
+          <tbody id="scanBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>کلاینت‌های متصل</h2>
+        <table>
+          <thead><tr><th>MAC</th><th>IP</th><th>نام</th><th>سیگنال</th></tr></thead>
+          <tbody id="apClients"></tbody>
+        </table>
+      </div>
+
+      <div class="card" id="apPreviewCard" hidden>
+        <h2>hostapd.conf</h2>
+        <pre id="apPreview" class="pre"></pre>
+      </div>
+    </section>
+
+    <!-- ============ خروجی‌ها ============ -->
+    <section id="view-outbounds" hidden>
+      <div class="card">
+        <h2>خروجی فعال</h2>
+        <div id="activeBox" class="empty"><b>خروجی انتخاب نشده</b>از تب لینک‌ها یکی را فعال کنید یا «انتخاب خودکار» را بزنید</div>
+      </div>
+      <div class="card">
+        <h2>بهترین خروجی‌ها بر اساس پینگ</h2>
+        <div class="row" style="margin-bottom:14px">
+          <button class="primary" onclick="autoBest()">انتخاب خودکار بهترین</button>
+          <button onclick="pingAll()">پینگ همه</button>
+          <button class="ghost" onclick="testTunnel()">تست اتصال خروجی</button>
+          <span class="muted" id="outMsg"></span>
+        </div>
+        <table>
+          <thead><tr><th>نام</th><th>پروتکل</th><th>میزبان</th><th>پینگ</th><th></th></tr></thead>
+          <tbody id="bestBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+
+    <!-- ============ VPN سیستمی ============ -->
+    <section id="view-vpn" hidden>
+      <div class="card">
+        <h2>وضعیت VPN</h2>
+        <div id="vpnActive" class="empty"><b>هیچ VPN فعالی نیست</b>یکی از پروفایل‌های زیر را بالا بیاورید</div>
+        <div class="row" style="margin-top:12px">
+          <button onclick="loadVpn()">بارگذاری مجدد</button>
+          <button class="ghost" onclick="testVpn()">تست اتصال</button>
+          <span class="muted" id="vpnMsg"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>افزودن خروجی VPN</h2>
+        <div class="row" style="margin-bottom:12px">
+          <select id="vpnType" onchange="vpnForm()" style="min-width:190px">
+            <option value="openvpn">OpenVPN (.ovpn)</option>
+            <option value="wireguard">WireGuard (.conf)</option>
+            <option value="l2tp">L2TP/IPsec</option>
+            <option value="sstp">SSTP</option>
+            <option value="openconnect">OpenConnect</option>
+            <option value="vpngate">VPN Gate (لیست عمومی)</option>
+          </select>
+          <span class="muted" id="vpnHint"></span>
+        </div>
+        <div id="vpnFields"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="addVpn()">افزودن پروفایل</button>
+          <span class="muted" id="vpnAddMsg"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Cloudflare WARP <span id="warpBadge" class="badge off" style="margin-inline-start:6px">…</span></h2>
+        <div class="kv" id="warpInfo" style="margin-bottom:12px"></div>
+        <div class="row">
+          <button class="primary" onclick="warpRegister()">ثبت / ساخت کلید</button>
+          <button onclick="warpApply()">فعال‌سازی به‌عنوان خروجی</button>
+          <button class="ghost" onclick="warpShowConf()">نمایش wg-quick</button>
+          <span class="muted" id="warpMsg"></span>
+        </div>
+        <pre id="warpConf" class="pre" hidden style="margin-top:12px;max-height:220px"></pre>
+      </div>
+
+      <div class="card" id="vpnGateCard" hidden>
+        <h2>سرورهای VPN Gate</h2>
+        <div class="row" style="margin-bottom:12px">
+          <input id="vgCountry" placeholder="کد کشور مثل JP (خالی = همه)" style="width:200px">
+          <button onclick="loadVpnGate()">دریافت لیست</button>
+          <span class="muted" id="vgMsg"></span>
+        </div>
+        <table>
+          <thead><tr><th>کشور</th><th>میزبان</th><th>پینگ</th><th>امتیاز</th><th></th></tr></thead>
+          <tbody id="vgBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>پروفایل‌های ذخیره‌شده <span id="vpnCount" class="muted"></span></h2>
+        <table>
+          <thead><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>وضعیت</th><th></th></tr></thead>
+          <tbody id="vpnBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ لینک‌ها ============ -->
+    <section id="view-links" hidden>
+      <div class="card">
+        <h2>افزودن لینک</h2>
+        <textarea id="linkInput" placeholder="vless://…  یا  vmess://…  یا  trojan://…  (هر خط یک لینک)" style="height:110px"></textarea>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="addLinks()">افزودن</button>
+          <button onclick="pingAll()">پینگ همه</button>
+          <button class="ghost" onclick="loadLinks()">بارگذاری مجدد</button>
+          <span class="muted" id="linkMsg"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>لینک‌های ذخیره‌شده <span id="linkCount" class="muted"></span></h2>
+
+        <!-- فیلتر و جستجو -->
+        <div class="row" style="margin-bottom:12px;gap:8px">
+          <input id="fq" placeholder="🔍 جستجو در نام / میزبان / منبع…" style="flex:1;min-width:180px"
+                 oninput="onFilterInput()">
+          <select id="fproto" onchange="loadLinks()">
+            <option value="all">همه پروتکل‌ها</option>
+            <option value="vless">VLESS</option>
+            <option value="vmess">VMess</option>
+            <option value="trojan">Trojan</option>
+            <option value="shadowsocks">Shadowsocks</option>
+            <option value="ss">Shadowsocks</option>
+            <option value="hysteria2">Hysteria2</option>
+            <option value="tuic">TUIC</option>
+            <option value="wireguard">WireGuard</option>
+          </select>
+          <select id="falive" onchange="loadLinks()">
+            <option value="">همه وضعیت‌ها</option>
+            <option value="yes">پاسخ‌دهنده</option>
+            <option value="no">بی‌پاسخ</option>
+          </select>
+          <select id="fsrc" onchange="loadLinks()">
+            <option value="">همه منابع</option>
+            <option value="sub">از ساب‌اسکرایب</option>
+            <option value="manual">دستی</option>
+          </select>
+          <select id="fsort" onchange="loadLinks()">
+            <option value="ping">مرتب: کمترین پینگ</option>
+            <option value="name">مرتب: نام</option>
+            <option value="proto">مرتب: پروتکل</option>
+            <option value="new">مرتب: جدیدترین</option>
+          </select>
+          <button class="ghost" onclick="clearFilters()">پاک کردن فیلتر</button>
+        </div>
+
+        <table>
+          <thead><tr><th>نام</th><th>پروتکل</th><th>میزبان</th><th>پینگ</th><th>منبع</th><th></th></tr></thead>
+          <tbody id="linksBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ ساب‌اسکرایب ============ -->
+    <section id="view-subs" hidden>
+      <div class="card">
+        <h2>افزودن ساب‌اسکرایب</h2>
+        <div class="row">
+          <input id="subUrl" placeholder="https://example.com/sub/xxxxx" style="flex:1;min-width:280px">
+          <input id="subName" placeholder="نام (اختیاری)" style="width:170px">
+          <button class="primary" onclick="addSub()">افزودن و دریافت</button>
+          <span class="muted" id="subMsg"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>ساب‌اسکرایب‌ها</h2>
+        <table>
+          <thead><tr><th>نام</th><th>آدرس</th><th>تعداد لینک</th><th>آخرین دریافت</th><th></th></tr></thead>
+          <tbody id="subsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ CDN ============ -->
+    <section id="view-cdn" hidden>
+      <div class="card">
+        <h2>CDNهای لبه — پینگ دامنه</h2>
+        <p class="muted" style="margin:0 0 14px">
+          این دامنه‌ها به عنوان SNI/Host پیش‌فرض استفاده می‌شوند وقتی لینک مقدار SNI ندارد.
+        </p>
+        <div class="row" style="margin-bottom:14px">
+          <button class="primary" onclick="loadCdn()">پینگ مجدد</button>
+        </div>
+        <div class="cdn-grid" id="cdnGrid"></div>
+      </div>
+    </section>
+
+    <!-- ============ هسته ============ -->
+    <section id="view-core" hidden>
+      <div class="card">
+        <h2>هسته Xray</h2>
+        <div class="kv" id="coreKv"></div>
+        <div class="row" style="margin-top:16px">
+          <button class="primary" onclick="coreUpdate(false)">بررسی و به‌روزرسانی</button>
+          <button onclick="coreUpdate(true)">نصب مجدد اجباری</button>
+          <button class="ghost" onclick="coreAct('restart')">ری‌استارت</button>
+        </div>
+        <p class="muted" id="coreMsg" style="margin-top:12px"></p>
+      </div>
+      <div class="card">
+        <h2>سایفون (خروجی جایگزین)</h2>
+        <div class="row">
+          <span id="psiStatus" class="badge off">…</span>
+          <button onclick="psiAct('start')">روشن</button>
+          <button onclick="psiAct('restart')">ری‌استارت</button>
+          <button class="danger" onclick="psiAct('stop')">خاموش</button>
+        </div>
+        <p class="muted" style="margin-top:12px">
+          سایفون روی <code>{{ cfg.SOCKS_PORT }}</code> یک SOCKS5 می‌دهد؛ redsocks از همان استفاده می‌کند.
+          اگر هسته Xray متوقف باشد و سایفون روشن، ترافیک از سایفون خارج می‌شود.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>کشور خروجی سایفون</h2>
+        <p class="muted" style="margin:0 0 12px">
+          انتخاب کشور تعیین می‌کند ترافیک شما از کدام کشور خارج شود (EgressRegion).
+        </p>
+        <div class="row">
+          <select id="psiRegion" style="max-width:280px"></select>
+          <button class="primary" onclick="saveRegion()">ذخیره و اعمال</button>
+          <span class="muted" id="regionMsg"></span>
+        </div>
+        <div class="kv" id="psiKv" style="margin-top:14px"></div>
+      </div>
+
+      <div class="card">
+        <h2>IP لبه سایفون — دستی یا اتوماتیک</h2>
+        <div class="row" style="margin-bottom:14px">
+          <label class="chk"><input type="radio" name="edgeMode" value="auto" onchange="onEdgeMode()"> اتوماتیک</label>
+          <label class="chk"><input type="radio" name="edgeMode" value="manual" onchange="onEdgeMode()"> دستی</label>
+        </div>
+        <div id="edgeManual" hidden>
+          <div class="grid2">
+            <div>
+              <div class="fld"><label>IP لبه</label><input id="edgeIp" placeholder="203.0.113.10"></div>
+              <div class="fld"><label>پورت</label><input id="edgePort" type="number" value="443"></div>
+            </div>
+            <div>
+              <div class="fld"><label>دامنه Fronting</label>
+                <input id="edgeFront" placeholder="مثلاً www.bing.com"></div>
+              <div class="fld"><label>SNI</label><input id="edgeSni" placeholder="اختیاری"></div>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="saveEdge()">ذخیره و اعمال</button>
+          <button onclick="discoverEdges()">کشف و پینگ لبه‌ها</button>
+          <span class="muted" id="edgeMsg"></span>
+        </div>
+        <table style="margin-top:16px">
+          <thead><tr><th>IP لبه</th><th>پورت</th><th>پینگ</th><th></th></tr></thead>
+          <tbody id="edgeBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ کانفیگ ============ -->
+    <section id="view-config" hidden>
+      <div class="card">
+        <h2>کانفیگ xray.json</h2>
+        <textarea id="cfgBox" spellcheck="false"></textarea>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="saveCfg()">ذخیره و اعتبارسنجی</button>
+          <button class="ghost" onclick="loadCfg()">بارگذاری مجدد</button>
+          <span class="muted" id="cfgMsg"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ کلاینت‌ها ============ -->
+    <section id="view-clients" hidden>
+      <div class="card">
+        <h2>کلاینت‌های مجاز</h2>
+        <div class="row" style="margin-bottom:14px">
+          <input id="ipInput" placeholder="192.168.10.50">
+          <button class="primary" onclick="addClient()">افزودن</button>
+        </div>
+        <table>
+          <thead><tr><th>IP</th><th>وضعیت</th><th></th></tr></thead>
+          <tbody id="clientsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ لاگ‌ها ============ -->
+    <section id="view-logs" hidden>
+      <div class="card">
+        <h2>لاگ‌ها</h2>
+        <div class="tabs" id="logTabs">
+          <button data-log="xray" class="active">Xray</button>
+          <button data-log="console">Console</button>
+          <button data-log="redsocks">redsocks</button>
+          <button data-log="dnsmasq">dnsmasq</button>
+          <button data-log="psiphon">سایفون</button>
+        </div>
+        <pre id="logBox">(خالی)</pre>
+      </div>
+    </section>
+
+    <!-- ============ کاربران ============ -->
+    <section id="view-users" hidden>
+      <div class="card">
+        <h2>کاربران پنل</h2>
+        <div class="row" style="margin-bottom:14px">
+          <input id="nu" placeholder="نام کاربری">
+          <input id="np" type="password" placeholder="رمز (حداقل ۸ کاراکتر)">
+          <button class="primary" onclick="addUser()">افزودن</button>
+        </div>
+        <table>
+          <thead><tr><th>نام کاربری</th><th></th></tr></thead>
+          <tbody id="usersBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let currentView = 'dashboard';
+let logWhich = 'xray';
+
+/* ---------------- theme ---------------- */
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  const b = $('themeBtn');
+  if (b) b.textContent = (t === 'light') ? '☀ روشن' : '☾ تاریک';
+  try { localStorage.setItem('fg-theme', t); } catch(e){}
+  if (typeof drawChart === 'function' && typeof lastPoints !== 'undefined'
+      && lastPoints && lastPoints.length) {
+    try { drawChart(lastPoints); } catch(e){}
+  }
+}
+function toggleTheme(){
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+}
+(function initTheme(){
+  let t = 'dark';
+  try { t = localStorage.getItem('fg-theme') || 'dark'; } catch(e){}
+  document.documentElement.setAttribute('data-theme', t);
+  document.addEventListener('DOMContentLoaded', () => applyTheme(t));
+})();
+
+/* ---------------- nav ---------------- */
+document.querySelectorAll('nav button').forEach(b => {
+  b.onclick = () => {
+    currentView = b.dataset.view;
+    document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
+    document.querySelectorAll('main > section').forEach(s => s.hidden = true);
+    $('view-' + currentView).hidden = false;
+    const loaders = {
+      links: loadLinks, subs: loadSubs, outbounds: loadOutbounds,
+      core: () => { loadCore(); loadPsiphonCfg(); },
+      config: loadCfg, clients: loadClients,
+      users: loadUsers, cdn: loadCdn, logs: () => loadLog(logWhich),
+      network: loadNet, wifi: loadNet, vpn: () => { loadVpn(); loadWarp(); },
+    };
+    if (loaders[currentView]) loaders[currentView]();
+  };
+});
+
+document.querySelectorAll('#logTabs button').forEach(b => {
+  b.onclick = () => {
+    logWhich = b.dataset.log;
+    document.querySelectorAll('#logTabs button').forEach(x => x.classList.toggle('active', x === b));
+    loadLog(logWhich);
+  };
+});
+
+/* ---------------- helpers ---------------- */
+let _tt;
+function toast(msg, err) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(_tt);
+  _tt = setTimeout(() => t.className = 'toast', 3200);
+}
+const api = (u, o) => fetch(u, o).then(r => r.json()).catch(e => ({ok:false, msg:String(e)}));
+const fmtMB = n => (n/1048576).toFixed(2) + ' MB/s';
+function esc(v) {
+  var s = String(v == null ? '' : v);
+  var o = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '&quot;': '&quot;' };
+  return s.replace(/[&<>]/g, function (c) { return o[c]; });
+}
+
+function latClass(ms) {
+  if (ms == null) return 'bad';
+  if (ms < 150) return 'good';
+  if (ms < 400) return 'mid';
+  return 'bad';
+}
+function latHtml(ms) {
+  if (ms == null) return '<span class="lat bad">✕ قطع</span>';
+  return `<span class="lat ${latClass(ms)}">${ms} ms</span>`;
+}
+const protoPill = p => `<span class="pill p-${p === 'shadowsocks' ? 'ss' : p}">${p}</span>`;
+
+/* ---------------- dashboard ---------------- */
+async function refreshSystem() {
+  const s = await api('/api/system');
+  const set = (el, v) => { el.textContent = v; el.className = 'badge ' + (v === 'active' ? 'on' : 'off'); };
+  set($('st-core'), s.core || '—');
+  const h = $('hdrCore'); h.textContent = 'هسته ' + (s.core || '—');
+  h.className = 'badge ' + (s.core === 'active' ? 'on' : 'off');
+  $('st-up').textContent = s.uptime || '—';
+  const psi = $('psiStatus');
+  if (psi) { psi.textContent = s.psiphon || '—';
+             psi.className = 'badge ' + (s.psiphon === 'active' ? 'on' : 'off'); }
+}
+
+async function refreshOutboundSummary() {
+  const o = await api('/api/outbounds');
+  if (o.error) return;
+  $('st-alive').textContent = `${o.alive || 0} / ${o.total || 0}`;
+  $('st-active').textContent = o.active ? o.active.name : '—';
+}
+
+const cv = $('chart'), ctx = cv.getContext('2d');
+let lastPoints = [];
+
+function drawChart(points) {
+  const W = cv.width = cv.clientWidth * devicePixelRatio;
+  const H = cv.height = 190 * devicePixelRatio;
+  ctx.clearRect(0, 0, W, H);
+  if (!points || !points.length) return;
+
+  const series = [
+    {k: 'wan',  color: '#4ea1ff', fill: 'rgba(78,161,255,.20)'},
+    {k: 'lan',  color: '#3ddc97', fill: 'rgba(61,220,151,.14)'},
+    {k: 'wifi', color: '#ffb020', fill: 'rgba(255,176,32,.12)'},
+  ];
+  let maxV = 1024;
+  points.forEach(p => series.forEach(s => {
+    const v = p[s.k];
+    if (v) maxV = Math.max(maxV, v.rx || 0, v.tx || 0);
+  }));
+
+  const xs = i => (i / Math.max(points.length - 1, 1)) * W;
+  const ys = v => H - (v / maxV) * (H - 20) - 10;
+
+  ctx.strokeStyle = 'rgba(30,42,56,.9)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = H * i / 4;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  const trace = (key, dir) => {
+    ctx.beginPath();
+    points.forEach((p, i) => {
+      const v = p[key] ? p[key][dir] : 0;
+      const x = xs(i), y = ys(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+  };
+  const line = (key, dir, color, fill) => {
+    trace(key, dir);
+    ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath();
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, fill); g.addColorStop(1, 'transparent');
+    ctx.fillStyle = g; ctx.fill();
+    trace(key, dir);
+    ctx.strokeStyle = color; ctx.lineWidth = 1.8 * devicePixelRatio; ctx.stroke();
+  };
+
+  // دانلود هر کارت (خط پر) و آپلود (خط کم‌رنگ)
+  series.forEach(s => {
+    if (points.some(p => p[s.k])) {
+      line(s.k, 'rx', s.color, s.fill);
+      ctx.globalAlpha = .38;
+      line(s.k, 'tx', s.color, 'transparent');
+      ctx.globalAlpha = 1;
+    }
+  });
+
+  const last = points[points.length - 1];
+  const names = {wan: 'WAN', lan: 'LAN', wifi: 'Wi-Fi'};
+  const row = (k, c) => {
+    const d = last[k];
+    if (!d) return `<div class="rate"><div class="t"><i style="background:${c};width:9px;height:9px;border-radius:3px;display:inline-block"></i>${names[k]} <small>(${esc(d ? d.if : '—')})</small></div><div class="v">—</div></div>`;
+    return `<div class="rate">
+      <div class="t"><i style="background:${c};width:9px;height:9px;border-radius:3px;display:inline-block"></i>
+        ${names[k]} <small>${esc(d.if)}</small></div>
+      <div class="v" style="color:${c}">▼ ${fmtMB(d.rate_rx)}</div>
+      <div class="v" style="font-size:12px;color:var(--mut)">▲ ${fmtMB(d.rate_tx)}</div>
+      <div class="v" style="font-size:11px;color:var(--mut)">کل: ${(d.rx/1073741824).toFixed(2)} GB ↓ / ${(d.tx/1073741824).toFixed(2)} GB ↑</div>
+    </div>`;
+  };
+  $('rateGrid').innerHTML = row('wan', '#4ea1ff') + row('lan', '#3ddc97') + row('wifi', '#ffb020');
+}
+
+async function refreshTraffic() {
+  try {
+    const r = await api('/api/net/traffic');
+    if (r && (r.wan || r.lan || r.wifi)) {
+      lastPoints.push(r);
+    } else {
+      const old = await api('/api/traffic');
+      lastPoints = (old.points || []).map(p => ({wan: {if: 'wan', rx: p.rx, tx: p.tx,
+                                                       rate_rx: p.rx, rate_tx: p.tx}}));
+    }
+    lastPoints = lastPoints.slice(-60);
+    if (currentView === 'dashboard') drawChart(lastPoints);
+  } catch (e) {}
+}
+
+/* ---------------- کارت‌های شبکه ---------------- */
+let NET = null;
+
+const TYPE_LABEL = {ethernet: 'اترنت', wifi: 'Wi-Fi', bridge: 'بریج', virtual: 'مجازی', loopback: 'لوپ‌بک'};
+const ROLE_LABEL = {wan: 'WAN', lan: 'LAN', wifi: 'Wi-Fi', none: '—'};
+
+function ifCard(i, role) {
+  const cls = 'ifc' + (role && role !== 'none' ? ' role-' + role : '');
+  const dot = i.state === 'UP'
+    ? '<span style="width:7px;height:7px;border-radius:50%;background:#3ddc97;display:inline-block"></span>'
+    : '<span style="width:7px;height:7px;border-radius:50%;background:#5a6673;display:inline-block"></span>';
+  return `<div class="${cls}">
+    <div class="nm">${dot} ${esc(i.alias || i.name)}
+      <span class="tag">${ROLE_LABEL[role] || '—'}</span></div>
+    <div class="real">${esc(i.name)} · ${TYPE_LABEL[i.type] || i.type}</div>
+    <div class="meta">
+      IP: ${esc(i.ip || 'بدون IP')}<br>
+      MAC: ${esc(i.mac || '—')}<br>
+      ${i.speed ? 'سرعت: ' + esc(i.speed) + ' Mb/s<br>' : ''}
+      ${(i.rx/1073741824).toFixed(2)} GB ↓ / ${(i.tx/1073741824).toFixed(2)} GB ↑
+    </div>
+  </div>`;
+}
+
+async function loadNet() {
+  NET = await api('/api/net/interfaces');
+  if (!NET || NET.ok === false) { toast('خطا در خواندن کارت‌ها', true); return; }
+
+  const roles = NET.roles || {};
+  const aliases = NET.aliases || {};
+
+  // کارت‌های داشبورد
+  const active = (NET.interfaces || []).filter(i => i.type !== 'loopback' && i.state === 'UP');
+  $('ifCards').innerHTML = active.length
+    ? active.map(i => ifCard(i, roles[i.name])).join('')
+    : '<div class="empty"><b>کارت فعالی نیست</b></div>';
+
+  // لیست کامل با ویرایش
+  $('ifList').innerHTML = (NET.interfaces || []).filter(i => i.type !== 'loopback').map(i => `
+    <div class="ifrow">
+      <div>
+        <div class="lbl">کارت</div>
+        <div style="font-weight:700;font-size:12.5px">${esc(i.name)}</div>
+        <div style="font-size:10.5px;color:var(--mut)">${TYPE_LABEL[i.type] || i.type} · ${esc(i.state)}</div>
+      </div>
+      <div><div class="lbl">نام نمایشی</div>
+        <input value="${esc(aliases[i.name] || '')}" placeholder="${esc(i.name)}"
+               onchange="setAlias('${esc(i.name)}', this.value)"></div>
+      <div><div class="lbl">نقش</div>
+        <select onchange="setRole('${esc(i.name)}', this.value)">
+          ${['none','wan','lan','wifi'].map(r =>
+            `<option value="${r}" ${roles[i.name] === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}
+        </select></div>
+      <div><div class="lbl">IP</div>
+        <div style="font-family:ui-monospace,monospace;font-size:12px">${esc(i.ip || '—')}</div></div>
+      <div><div class="lbl">MAC</div>
+        <div style="font-family:ui-monospace,monospace;font-size:11px;color:var(--mut)">${esc(i.mac || '—')}</div></div>
+      <div>${i.state === 'UP'
+        ? '<span class="badge on">UP</span>'
+        : '<span class="badge off">DOWN</span>'}</div>
+    </div>`).join('');
+
+  // پر کردن فرم WAN/LAN
+  const wan = NET.wan || {}, lan = NET.lan || {};
+  const wanIf = Object.keys(roles).find(k => roles[k] === 'wan') || '';
+  const lanIf = Object.keys(roles).find(k => roles[k] === 'lan') || '';
+  $('wanName').textContent = wanIf ? '(' + (aliases[wanIf] || wanIf) + ')' : '';
+  $('lanName').textContent = lanIf ? '(' + (aliases[lanIf] || lanIf) + ')' : '';
+
+  $('wanMode').value = wan.mode || 'auto';
+  if (wan.ip) $('wanIp').value = wan.ip;
+  if (wan.netmask) $('wanMask').value = wan.netmask;
+  if (wan.gw) $('wanGw').value = wan.gw;
+  $('wanDns').value = (wan.dns || []).join(' ');
+
+  $('lanMode').value = lan.mode || 'static';
+  if (lan.ip) $('lanIp').value = lan.ip;
+  if (lan.netmask) $('lanMask').value = lan.netmask;
+  $('lanDns').value = (lan.dns || []).join(' ');
+
+  toggleMode('wan'); toggleMode('lan');
+
+  // Wi-Fi
+  const wifiIfs = NET.wifi || [];
+  $('apIface').innerHTML = wifiIfs.length
+    ? wifiIfs.map(w => `<option value="${esc(w.name)}">${esc(w.alias || w.name)} (${esc(w.name)})</option>`).join('')
+    : '<option value="">کارت Wi-Fi پیدا نشد</option>';
+  $('wifiIf').textContent = wifiIfs.length
+    ? wifiIfs.map(w => w.name + (w.state === 'UP' ? ' (فعال)' : ' (خاموش)')).join(' · ')
+    : 'هیچ کارت Wi-Fi روی سرور نیست';
+
+  const ap = NET.ap || {};
+  const apc = ap.config || (NET.wifi_cfg || {}).ap || {};
+  $('apSsid').value = apc.ssid || 'FilterGate';
+  $('apPass').value = apc.password || '';
+  $('apBand').value = apc.band || '2.4';
+  $('apBw').value = apc.bandwidth || '20';
+  $('apMax').value = apc.max_clients || 32;
+  $('apHidden').checked = !!apc.hidden;
+  $('apIsolate').checked = !!apc.isolate_clients;
+  if (apc.country) $('apCountry').value = apc.country;
+  if (apc.iface) $('apIface').value = apc.iface;
+  onBand();
+
+  const badge = $('apBadge');
+  badge.textContent = ap.active ? 'فعال' : 'خاموش';
+  badge.className = 'badge ' + (ap.active ? 'on' : 'off');
+
+  loadApClients();
+}
+
+function toggleMode(which) {
+  const m = $(which + 'Mode').value;
+  $(which + 'Static').hidden = (m !== 'static');
+}
+
+async function setAlias(ifname, alias) {
+  const r = await api('/api/net/alias', {method:'POST', headers:{'Content-Type':'application/json'},
+                                         body: JSON.stringify({ifname, alias})});
+  toast(r.ok ? 'نام نمایشی ذخیره شد' : (r.msg || 'خطا'), !r.ok);
+  if (r.ok) loadNet();
+}
+
+async function setRole(ifname, role) {
+  const r = await api('/api/net/role', {method:'POST', headers:{'Content-Type':'application/json'},
+                                        body: JSON.stringify({ifname, role})});
+  toast(r.ok ? 'نقش تنظیم شد' : (r.msg || 'خطا'), !r.ok);
+  if (r.ok) loadNet();
+}
+
+async function saveIp(which) {
+  const mode = $(which + 'Mode').value;
+  const dns = ($(which + 'Dns').value || '').split(/[\s,]+/).filter(Boolean);
+  const body = {mode, dns, ifname: which === 'wan'
+                  ? (Object.keys(NET.roles || {}).find(k => NET.roles[k] === 'wan') || '')
+                  : (Object.keys(NET.roles || {}).find(k => NET.roles[k] === 'lan') || '')};
+  if (!body.ifname) { toast('اول نقش ' + which.toUpperCase() + ' را به یک کارت بدهید', true); return; }
+  if (mode === 'static') {
+    body.ip = $(which + 'Ip').value.trim();
+    body.netmask = $(which + 'Mask').value.trim() || '24';
+    if (which === 'wan') body.gw = $(which + 'Gw').value.trim();
+  }
+  $('netMsg').textContent = 'در حال اعمال…';
+  const r = await api('/api/net/ip', {method:'POST', headers:{'Content-Type':'application/json'},
+                                      body: JSON.stringify(body)});
+  $('netMsg').textContent = '';
+  toast(r.ok ? (r.msg || 'اعمال شد') : (r.msg || 'خطا'), !r.ok);
+  loadNet();
+}
+
+async function applyNat() {
+  const r = await api('/api/net/apply', {method:'POST'});
+  toast(r.ok ? 'قواعد NAT اعمال شد' : (r.msg || 'خطا'), !r.ok);
+}
+
+/* ---------------- Wi-Fi / AP ---------------- */
+function onBand() {
+  const band = $('apBand').value;
+  const caps = (NET && NET.wifi_caps) || {};
+  const chans = (caps.channels || {})[band] || (band === '5' ? [36,40,44,48,149,153,157,161] : [1,6,11]);
+  $('apChannel').innerHTML = '<option value="auto">خودکار</option>' +
+    chans.map(c => `<option value="${c}">${c}</option>`).join('');
+}
+
+function apForm() {
+  return {
+    mode: 'ap',
+    ap: {
+      ssid: $('apSsid').value.trim() || 'FilterGate',
+      password: $('apPass').value,
+      band: $('apBand').value,
+      channel: $('apChannel').value,
+      bandwidth: $('apBw').value,
+      max_clients: parseInt($('apMax').value || '32', 10),
+      hidden: $('apHidden').checked,
+      isolate_clients: $('apIsolate').checked,
+      country: $('apCountry').value,
+      iface: $('apIface').value,
+    }
+  };
+}
+
+async function saveAp() {
+  const r = await api('/api/wifi/config', {method:'POST', headers:{'Content-Type':'application/json'},
+                                           body: JSON.stringify(apForm())});
+  toast(r.ok ? 'تنظیمات ذخیره شد' : (r.msg || 'خطا'), !r.ok);
+}
+
+async function apAct(a) {
+  await saveAp();
+  $('apMsg').textContent = 'در حال ' + (a === 'stop' ? 'خاموش کردن' : 'اعمال') + '…';
+  const r = await api('/api/wifi/ap/' + a, {method:'POST'});
+  $('apMsg').textContent = '';
+  toast(r.ok ? (r.msg || 'انجام شد') : (r.msg || 'خطا — hostapd نصب است؟'), !r.ok);
+  loadNet();
+}
+
+async function previewAp() {
+  await saveAp();
+  const r = await api('/api/wifi/ap/preview');
+  $('apPreview').textContent = r.conf || '(خالی)';
+  $('apPreviewCard').hidden = false;
+}
+
+async function scanWifi() {
+  $('scanMsg').textContent = 'در حال اسکن… (تا ۲۵ ثانیه)';
+  const nets = await api('/api/wifi/scan');
+  $('scanMsg').textContent = '';
+  if (!Array.isArray(nets)) { toast('اسکن ناموفق — کارت Wi-Fi موجود است؟', true); return; }
+  nets.sort((a, b) => b.signal - a.signal);
+  $('scanBody').innerHTML = nets.length ? nets.map(n => `
+    <tr>
+      <td>${esc(n.ssid || '(بدون نام)')}</td>
+      <td>${'▮'.repeat(n.bars)}${'▯'.repeat(4 - n.bars)} <span class="muted">${n.signal} dBm</span></td>
+      <td>${esc(n.band)} GHz</td>
+      <td>${n.security && n.security.length ? '🔒 ' + n.security.join('/') : 'باز'}</td>
+      <td><button class="ghost" onclick="useSsid('${esc(n.ssid || '')}')">استفاده</button></td>
+    </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">شبکه‌ای پیدا نشد</td></tr>';
+}
+
+function useSsid(ssid) {
+  $('apSsid').value = ssid;
+  toast('SSID کپی شد: ' + ssid);
+}
+
+async function loadApClients() {
+  const list = await api('/api/wifi/ap/clients');
+  if (!Array.isArray(list)) return;
+  $('apClients').innerHTML = list.length ? list.map(c => `
+    <tr><td style="font-family:ui-monospace,monospace">${esc(c.mac || '—')}</td>
+        <td>${esc(c.ip || '—')}</td><td>${esc(c.host || '—')}</td>
+        <td>${esc(c.signal || '—')}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">کلاینتی متصل نیست</td></tr>';
+}
+
+/* ---------------- سایفون: کشور و لبه ---------------- */
+async function loadPsiphonCfg() {
+  const d = await api('/api/psiphon/config');
+  if (!d || !d.status) return;
+  const st = d.status;
+  $('psiRegion').innerHTML = (d.regions || []).map(r =>
+    `<option value="${r.code}" ${st.region === r.code ? 'selected' : ''}>${r.name} — ${r.name_en}</option>`).join('');
+
+  document.querySelectorAll('input[name="edgeMode"]').forEach(x => {
+    x.checked = (x.value === st.edge_mode);
+  });
+  onEdgeMode();
+  if (st.manual_ip) $('edgeIp').value = st.manual_ip;
+  if (st.manual_port) $('edgePort').value = st.manual_port;
+  if (st.fronting) $('edgeFront').value = st.fronting;
+
+  $('psiKv').innerHTML = `
+    <div><span>کشور خروجی</span><b>${esc(st.region || 'خودکار')}</b></div>
+    <div><span>SOCKS</span><b>127.0.0.1:${esc(st.socks_port)}</b></div>
+    <div><span>HTTP</span><b>127.0.0.1:${esc(st.http_port)}</b></div>
+    <div><span>حالت لبه</span><b>${st.edge_mode === 'manual' ? 'دستی' : 'اتوماتیک'}</b></div>
+    <div><span>SOCKS فعال</span><b>${st.socks_up ? '✓' : '✕'}</b></div>`;
+
+  $('edgeBody').innerHTML = (st.edges || []).length ? st.edges.map(e => `
+    <tr><td style="font-family:ui-monospace,monospace">${esc(e.ip)}</td><td>${esc(e.port)}</td>
+        <td>${latHtml(e.ms)}</td>
+        <td><button class="ghost" onclick="pickEdge('${esc(e.ip)}', ${e.port})">انتخاب</button></td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">هنوز لبه‌ای کشف نشده</td></tr>';
+}
+
+function onEdgeMode() {
+  const mode = (document.querySelector('input[name="edgeMode"]:checked') || {}).value || 'auto';
+  $('edgeManual').hidden = (mode !== 'manual');
+}
+
+async function saveRegion() {
+  const r = await api('/api/psiphon/region', {method:'POST', headers:{'Content-Type':'application/json'},
+                                              body: JSON.stringify({region: $('psiRegion').value})});
+  toast(r.ok ? (r.msg || 'ذخیره شد') : (r.msg || 'خطا'), !r.ok);
+  loadPsiphonCfg();
+}
+
+async function saveEdge() {
+  const mode = (document.querySelector('input[name="edgeMode"]:checked') || {}).value || 'auto';
+  const r = await api('/api/psiphon/edge', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({mode, ip: $('edgeIp').value.trim(),
+                          port: parseInt($('edgePort').value || '443', 10),
+                          sni: $('edgeSni').value.trim(), fronting: $('edgeFront').value.trim()})});
+  toast(r.ok ? (r.msg || 'ذخیره شد') : (r.msg || 'خطا'), !r.ok);
+  loadPsiphonCfg();
+}
+
+function pickEdge(ip, port) {
+  $('edgeIp').value = ip;
+  $('edgePort').value = port;
+  document.querySelector('input[name="edgeMode"][value="manual"]').checked = true;
+  onEdgeMode();
+  toast('لبه انتخاب شد — «ذخیره و اعمال» را بزنید');
+}
+
+async function discoverEdges() {
+  $('edgeMsg').textContent = 'در حال تست لبه‌ها…';
+  const r = await api('/api/psiphon/edge/discover', {method:'POST'});
+  $('edgeMsg').textContent = '';
+  if (!r.ok) { toast(r.msg || 'ناموفق', true); return; }
+  toast(r.edges.length + ' لبه سالم پیدا شد');
+  loadPsiphonCfg();
+}
+
+/* ---------------- core ---------------- */
+async function coreAct(a) {
+  const r = await api('/api/core/' + a, {method:'POST'});
+  toast(r.ok ? 'انجام شد' : (r.msg || 'خطا'), !r.ok);
+  refreshSystem();
+}
+async function psiAct(a) {
+  const r = await api('/api/psiphon/' + a, {method:'POST'});
+  toast(r.ok ? 'انجام شد' : (r.msg || 'خطا'), !r.ok);
+  refreshSystem();
+}
+async function restartSvc(s) {
+  const r = await api('/api/restart/' + s, {method:'POST'});
+  toast(r.ok ? 'انجام شد' : (r.msg || 'خطا'), !r.ok);
+}
+
+async function loadCore() {
+  const s = await api('/api/core/status');
+  if (s.error) return;
+  const upd = s.xray_latest && s.xray_version && s.xray_latest !== s.xray_version;
+  $('coreKv').innerHTML = `
+    <div class="k">نصب‌شده</div><div class="v">${s.xray_installed ? '✓' : '✕'}</div>
+    <div class="k">نسخه فعلی</div><div class="v">${esc(s.xray_version || '—')}</div>
+    <div class="k">آخرین نسخه</div><div class="v">${esc(s.xray_latest || '—')}
+      ${upd ? '<span class="badge warn" style="margin-inline-start:8px">نسخه جدید موجود</span>' : ''}</div>
+    <div class="k">خروجی فعال</div><div class="v">${esc(s.active ? s.active.name : '—')}</div>
+    <div class="k">لینک‌ها</div><div class="v">${s.links}</div>
+    <div class="k">ساب‌اسکرایب</div><div class="v">${s.subs}</div>
+    <div class="k">SOCKS لوکال</div><div class="v">${s.socks_up ? 'فعال' : 'غیرفعال'}</div>`;
+}
+async function coreUpdate(force) {
+  $('coreMsg').innerHTML = '<span class="spinner"></span> در حال دانلود و نصب…';
+  const r = await api('/api/core/update', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({force})});
+  $('coreMsg').textContent = r.msg || (r.ok ? 'انجام شد' : 'خطا');
+  toast(r.msg || (r.ok ? 'به‌روز شد' : 'خطا'), !r.ok);
+  loadCore(); refreshSystem();
+}
+
+
+
+/* ---------------- منابع سیستم ---------------- */
+function fmtBytes(n){
+  if (!n) return '0 B';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 100 ? 0 : 1) + ' ' + u[i];
+}
+function setGauge(barId, pct){
+  const b = $(barId);
+  if (!b) return;
+  const inner = b.querySelector('i');
+  if (inner) inner.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  b.classList.toggle('hi', pct >= 80);
+}
+async function refreshStats(){
+  try {
+    const r = await api('/api/system/stats');
+    if (r.error) return;
+    const cpu = r.cpu || 0;
+    $('cpuPct').textContent = cpu.toFixed(1) + '%';
+    setGauge('cpuBar', cpu);
+    $('cpuSub').textContent = `${r.cores} هسته · ${(r.load[0] || 0).toFixed(2)} load`;
+
+    const m = r.mem || {};
+    $('ramPct').textContent = (m.percent || 0).toFixed(1) + '%';
+    setGauge('ramBar', m.percent || 0);
+    $('ramSub').textContent = `${fmtBytes(m.used)} / ${fmtBytes(m.total)}`
+      + (m.swap_total ? ` · swap ${fmtBytes(m.swap_used)}` : '');
+
+    $('loadVal').textContent = (r.load || []).map(x => x.toFixed(2)).join('  ');
+    $('tempVal').textContent = r.temp ? (r.temp.toFixed(0) + '°C') : '—';
+    $('tempSub').textContent = r.temp ? 'دمای فعلی' : 'سنسور موجود نیست';
+    $('sysAt').textContent = new Date().toLocaleTimeString('fa-IR');
+  } catch (e) {}
+}
+
+/* ---------------- پینگ آزاد ---------------- */
+async function freePing(){
+  const host = ($('pingHost').value || '').trim();
+  if (!host) return;
+  const count = parseInt(($('pingCount') || {}).value || '4', 10);
+  $('pingMsg').innerHTML = '<span class="spinner"></span> در حال پینگ…';
+  $('pingRes').innerHTML = '';
+  const r = await api('/api/ping/free', {method:'POST', headers:{'Content-Type':'application/json'},
+                                         body: JSON.stringify({host, count})});
+  if (r.error) { $('pingMsg').textContent = 'خطا'; return; }
+  $('pingMsg').textContent = r.ok ? '' : (r.msg || 'پاسخی نرسید');
+  const cell = (k, v, cls) =>
+    `<div class="rate"><div class="t">${k}</div><div class="v ${cls || ''}">${v}</div></div>`;
+  $('pingRes').innerHTML =
+    cell('میزبان', `<span style="font-size:12px">${esc(r.host)}</span>`) +
+    cell('میانگین', r.avg_ms != null ? r.avg_ms + ' ms' : '—',
+         r.avg_ms == null ? '' : (r.avg_ms < 80 ? 'lat good' : r.avg_ms < 180 ? 'lat mid' : 'lat bad')) +
+    cell('کمینه / بیشینه', r.min_ms != null ? `${r.min_ms} / ${r.max_ms}` : '—') +
+    cell('دریافتی', `${r.received}/${r.sent}`) +
+    cell('اتلاف', r.loss + '%', r.loss > 0 ? 'lat bad' : 'lat good');
+  window.__PINGRAW = r.raw || '';
+}
+
+/* ---------------- آپدیت سیستم ---------------- */
+async function checkUpdates(){
+  $('updMsg').innerHTML = '<span class="spinner"></span> بررسی…';
+  const r = await api('/api/system/update');
+  if (r.error) { $('updMsg').textContent = 'خطا'; return; }
+  $('updCount').textContent = r.available ? `(${r.available} بسته)` : '(به‌روز)';
+  $('updMsg').textContent = r.manager ? ('مدیر بسته: ' + r.manager) : 'مدیر بسته پیدا نشد';
+  if (r.log) { $('updLog').hidden = false; $('updLog').textContent = r.log; }
+  if (r.running) pollUpdate();
+}
+async function doUpgrade(full){
+  const q = full ? 'آپدیت کامل (همه بسته‌ها) اجرا شود؟ ممکن است چند دقیقه طول بکشد.'
+                 : 'آپدیت امن (بدون حذف بسته) اجرا شود؟';
+  if (!confirm(q)) return;
+  $('updMsg').innerHTML = '<span class="spinner"></span> شروع شد…';
+  const r = await api('/api/system/update', {method:'POST', headers:{'Content-Type':'application/json'},
+                                             body: JSON.stringify({action:'upgrade', full})});
+  $('updMsg').textContent = r.msg || (r.ok ? 'در حال اجرا' : 'خطا');
+  if (r.ok) { $('updLog').hidden = false; $('updLog').textContent = 'در حال آپدیت…'; pollUpdate(); }
+}
+let UPD_TIMER = null;
+function pollUpdate(){
+  clearInterval(UPD_TIMER);
+  UPD_TIMER = setInterval(async () => {
+    const r = await api('/api/system/update');
+    if (r.log) { $('updLog').hidden = false; $('updLog').textContent = r.log; }
+    if (!r.running) {
+      clearInterval(UPD_TIMER);
+      $('updMsg').textContent = 'پایان یافت' + (r.last ? ' (' + r.last + ')' : '');
+      checkUpdates();
+    }
+  }, 4000);
+}
+
+
+/* ---------------- Cloudflare WARP ---------------- */
+async function loadWarp(){
+  const r = await api('/api/warp/status');
+  if (r.error) return;
+  const b = $('warpBadge');
+  b.className = 'badge ' + (r.registered ? (r.active ? 'on' : 'warn') : 'off');
+  b.textContent = r.registered ? (r.active ? 'فعال' : 'ثبت‌شده') : 'ثبت نشده';
+  const p = r.profile || {};
+  $('warpInfo').innerHTML = r.registered
+    ? `<div class="k">آدرس</div><div class="v">${esc(p.address_v4 || '—')}</div>
+       <div class="k">Endpoint</div><div class="v">${esc((p.endpoint || '') + ':' + (p.endpoint_port || ''))}</div>
+       <div class="k">Reserved</div><div class="v">${(p.reserved || []).join(',') || '—'}</div>
+       <div class="k">اینترفیس</div><div class="v">${esc(r.iface || '—')}</div>`
+    : '<div class="k">وضعیت</div><div class="v">کلید WARP ساخته نشده — «ثبت» را بزنید</div>';
+}
+async function warpRegister(){
+  if (!confirm('ثبت‌نام رایگان WARP انجام شود؟ یک دستگاه جدید در حساب Cloudflare ساخته می‌شود.')) return;
+  $('warpMsg').innerHTML = '<span class="spinner"></span> ثبت…';
+  const r = await api('/api/warp/register', {method:'POST'});
+  $('warpMsg').textContent = r.msg || (r.ok ? 'ثبت شد' : 'خطا');
+  loadWarp();
+}
+async function warpApply(){
+  $('warpMsg').innerHTML = '<span class="spinner"></span> اعمال…';
+  const r = await api('/api/warp/apply', {method:'POST'});
+  $('warpMsg').textContent = r.msg || (r.ok ? 'فعال شد' : 'خطا');
+  if (r.ok) toast('WARP فعال شد');
+  loadWarp();
+}
+async function warpShowConf(){
+  const r = await api('/api/warp/wgconf');
+  const pre = $('warpConf');
+  pre.hidden = false;
+  pre.textContent = r.ok ? r.conf : (r.msg || 'خطا');
+}
+
+/* ---------------- VPN سیستمی ---------------- */
+let VPN = {types: [], profiles: [], active: null};
+const VPN_HINTS = {
+  openvpn: 'محتوای فایل .ovpn را جای‌گذاری کنید (اختیاری: نام کاربری/رمز)',
+  wireguard: 'محتوای فایل .conf (شامل [Interface] و [Peer])',
+  l2tp: 'آدرس سرور، نام کاربری، رمز و PSK (کلید مشترک)',
+  sstp: 'آدرس سرور، پورت، نام کاربری و رمز',
+  openconnect: 'آدرس سرور (AnyConnect/Pulse/GlobalProtect)، گروه و کاربر',
+  vpngate: 'لیست عمومی سرورها؛ پس از دریافت، یکی را اضافه کنید',
+};
+
+function vpnForm(){
+  const t = $('vpnType').value;
+  $('vpnHint').textContent = VPN_HINTS[t] || '';
+  $('vpnGateCard').hidden = (t !== 'vpngate');
+  const f = $('vpnFields');
+  const inp = (id, ph, type) =>
+    `<input id="${id}" placeholder="${ph}" type="${type || 'text'}" style="min-width:170px">`;
+
+  if (t === 'openvpn' || t === 'wireguard') {
+    f.innerHTML = `
+      <div class="row" style="margin-bottom:10px">${inp('vpnName', 'نام دلخواه (اختیاری)')}</div>
+      <textarea id="vpnConfig" style="height:150px;direction:ltr;text-align:left;font-family:ui-monospace,monospace"
+        placeholder="${t === 'openvpn' ? 'client\\ndev tun\\nproto udp\\nremote 1.2.3.4 1194\\n...' : '[Interface]\\nPrivateKey = ...\\n[Peer]\\nPublicKey = ...\\nEndpoint = 1.2.3.4:51820'}"
+      ></textarea>
+      ${t === 'openvpn' ? `<div class="row" style="margin-top:10px">
+        ${inp('vpnUser', 'نام کاربری (اختیاری)')}${inp('vpnPass', 'رمز (اختیاری)', 'password')}</div>` : ''}`;
+  } else if (t === 'l2tp') {
+    f.innerHTML = `<div class="row">
+      ${inp('vpnName', 'نام دلخواه (اختیاری)')}${inp('vpnServer', 'آدرس سرور')}
+      ${inp('vpnUser', 'نام کاربری')}${inp('vpnPass', 'رمز', 'password')}
+      ${inp('vpnPsk', 'PSK', 'password')}</div>`;
+  } else if (t === 'sstp') {
+    f.innerHTML = `<div class="row">
+      ${inp('vpnName', 'نام دلخواه (اختیاری)')}${inp('vpnServer', 'آدرس سرور')}
+      ${inp('vpnPort', 'پورت (443)', 'number')}${inp('vpnUser', 'نام کاربری')}
+      ${inp('vpnPass', 'رمز', 'password')}</div>`;
+  } else if (t === 'openconnect') {
+    f.innerHTML = `<div class="row">
+      ${inp('vpnName', 'نام دلخواه (اختیاری)')}${inp('vpnServer', 'آدرس سرور')}
+      ${inp('vpnUser', 'نام کاربری')}${inp('vpnPass', 'رمز', 'password')}
+      ${inp('vpnGroup', 'گروه (اختیاری)')}
+      <label class="muted" style="display:flex;gap:6px;align-items:center;font-size:12px">
+        <input type="checkbox" id="vpnInsecure" style="width:auto"> نادیده‌گرفتن خطای گواهی</label>
+      </div>`;
+  } else {
+    f.innerHTML = `<div class="muted" style="font-size:12.5px">
+      ابتدا از کارت پایین «دریافت لیست» را بزنید، سپس سرور مورد نظر را اضافه کنید.</div>`;
+  }
+}
+
+function vpnVal(id){ const e = $(id); return e ? e.value.trim() : ''; }
+
+async function addVpn(){
+  const t = $('vpnType').value;
+  if (t === 'vpngate') { $('vpnAddMsg').textContent = 'برای VPN Gate از لیست پایین اضافه کنید'; return; }
+  const body = {name: vpnVal('vpnName')};
+  if (t === 'openvpn' || t === 'wireguard') {
+    body.config = ($('vpnConfig') || {}).value || '';
+    if (!body.config) { $('vpnAddMsg').textContent = 'محتوای کانفیگ لازم است'; return; }
+    if (t === 'openvpn') { body.username = vpnVal('vpnUser'); body.password = vpnVal('vpnPass'); }
+  } else {
+    body.server = vpnVal('vpnServer');
+    body.username = vpnVal('vpnUser');
+    body.password = vpnVal('vpnPass');
+    if (t === 'l2tp') body.psk = vpnVal('vpnPsk');
+    if (t === 'sstp') body.port = parseInt(vpnVal('vpnPort') || '443', 10);
+    if (t === 'openconnect') {
+      body.group = vpnVal('vpnGroup');
+      body.insecure = !!($('vpnInsecure') || {}).checked;
+    }
+    if (!body.server) { $('vpnAddMsg').textContent = 'آدرس سرور لازم است'; return; }
+  }
+  $('vpnAddMsg').innerHTML = '<span class="spinner"></span>';
+  const r = await api('/api/vpn/' + t, {method:'POST', headers:{'Content-Type':'application/json'},
+                                        body: JSON.stringify(body)});
+  $('vpnAddMsg').textContent = r.msg || (r.ok ? 'اضافه شد' : 'خطا');
+  if (r.ok) { toast('پروفایل VPN ذخیره شد'); loadVpn(); }
+}
+
+async function loadVpn(){
+  const r = await api('/api/vpn/status');
+  if (r.error) { toast('خطا در خواندن وضعیت VPN'); return; }
+  VPN = r;
+  const act = r.active;
+  $('vpnActive').innerHTML = act
+    ? `<b class="badge on">فعال</b> <span style="margin-inline-start:8px">${esc(act.name)} — ${esc(act.iface)}</span>`
+    : '<b>هیچ VPN فعالی نیست</b>یکی از پروفایل‌های زیر را بالا بیاورید';
+
+  $('vpnCount').textContent = `(${r.profiles.length})`;
+  $('vpnBody').innerHTML = r.profiles.length ? r.profiles.map(p => `
+    <tr>
+      <td>${esc(p.name || '—')}</td>
+      <td>${protoPill(p.type)}</td>
+      <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">
+        ${esc(p.server || p.iface || p.source || '—')}</td>
+      <td>${p.active ? '<span class="badge on">فعال</span>' : '<span class="badge off">خاموش</span>'}</td>
+      <td style="white-space:nowrap">
+        <button class="sm primary" onclick="vpnUp('${p.id}')">اتصال</button>
+        <button class="sm" onclick="vpnDown('${p.id}')">قطع</button>
+        <button class="sm danger" onclick="vpnDel('${p.id}')">حذف</button>
+      </td>
+    </tr>`).join('')
+    : `<tr><td colspan="5"><div class="empty"><b>هیچ پروفایل VPN ندارید</b>
+        از کادر بالا OpenVPN / L2TP / SSTP / OpenConnect / WireGuard اضافه کنید</div></td></tr>`;
+}
+
+async function vpnUp(id){
+  $('vpnMsg').innerHTML = '<span class="spinner"></span> در حال اتصال…';
+  const r = await api('/api/vpn/' + id + '/up', {method:'POST'});
+  $('vpnMsg').textContent = r.msg || (r.ok ? 'وصل شد' : 'خطا');
+  if (r.ok) toast('VPN وصل شد'); else toast('اتصال ناموفق');
+  loadVpn();
+}
+async function vpnDown(id){
+  const r = await api('/api/vpn/' + id + '/down', {method:'POST'});
+  $('vpnMsg').textContent = r.msg || '';
+  loadVpn();
+}
+async function vpnDel(id){
+  if (!confirm('این پروفایل VPN حذف شود؟')) return;
+  const r = await api('/api/vpn/' + id, {method:'DELETE'});
+  toast(r.msg || 'حذف شد');
+  loadVpn();
+}
+async function testVpn(){
+  $('vpnMsg').innerHTML = '<span class="spinner"></span> تست…';
+  const r = await api('/api/vpn/test', {method:'POST'});
+  $('vpnMsg').textContent = r.ok ? `اتصال برقرار است (${r.ms} ms)` : ('خطا: ' + (r.msg || ''));
+}
+
+async function loadVpnGate(){
+  $('vgMsg').innerHTML = '<span class="spinner"></span> دریافت لیست…';
+  const c = ($('vgCountry') || {}).value || '';
+  const r = await api('/api/vpngate' + (c ? ('?country=' + encodeURIComponent(c)) : ''));
+  if (!r.ok) { $('vgMsg').textContent = r.msg || 'خطا'; return; }
+  $('vgMsg').textContent = `${r.servers.length} سرور از ${r.total} مورد`;
+  window.__VG = r.servers;
+  $('vgBody').innerHTML = r.servers.length ? r.servers.map((s, i) => `
+    <tr>
+      <td>${esc(s.country)}</td>
+      <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">
+        ${esc(s.ip)}</td>
+      <td>${latHtml(s.ping > 0 ? s.ping : null)}</td>
+      <td>${s.score}</td>
+      <td><button class="sm primary" onclick="addVpnGate(${i})">افزودن</button></td>
+    </tr>`).join('')
+    : '<tr><td colspan="5"><div class="empty">سروری پیدا نشد</div></td></tr>';
+}
+
+async function addVpnGate(i){
+  const s = (window.__VG || [])[i];
+  if (!s) return;
+  const r = await api('/api/vpngate/add', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({server: s})});
+  toast(r.msg || (r.ok ? 'اضافه شد' : 'خطا'));
+  if (r.ok) loadVpn();
+}
+
+/* ---------------- links ---------------- */
+let FILTER_TIMER = null;
+function onFilterInput(){
+  clearTimeout(FILTER_TIMER);
+  FILTER_TIMER = setTimeout(loadLinks, 260);
+}
+function clearFilters(){
+  ['fq','fproto','falive','fsrc'].forEach(id => { const e = $(id); if (e) e.value = (id === 'fproto' ? 'all' : ''); });
+  const s = $('fsort'); if (s) s.value = 'ping';
+  loadLinks();
+}
+function linkQuery(){
+  const g = id => { const e = $(id); return e ? e.value.trim() : ''; };
+  const p = new URLSearchParams();
+  if (g('fq')) p.set('q', g('fq'));
+  if (g('fproto') && g('fproto') !== 'all') p.set('proto', g('fproto'));
+  if (g('falive')) p.set('alive', g('falive'));
+  if (g('fsrc')) p.set('source', g('fsrc'));
+  if (g('fsort')) p.set('sort', g('fsort'));
+  const qs = p.toString();
+  return qs ? ('?' + qs) : '';
+}
+
+async function loadLinks() {
+  const items = await api('/api/links' + linkQuery());
+  if (items.error) return;
+  const filtered = !!(linkQuery());
+  $('linkCount').textContent = `(${items.length}${filtered ? ' نتیجه فیلتر' : ''})`;
+  $('linksBody').innerHTML = items.length ? items.map(i => `
+    <tr class="${i.active ? 'active-row' : ''}">
+      <td>${esc(i.name)} ${i.active ? '<span class="badge on" style="margin-inline-start:6px">فعال</span>' : ''}</td>
+      <td>${protoPill(i.protocol)}</td>
+      <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">
+        ${esc(i.host)}:${i.port}</td>
+      <td>${latHtml(i.ping_ms)}</td>
+      <td class="muted" style="font-size:11px">${esc((i.source||'').replace('sub:','ساب '))}</td>
+      <td style="white-space:nowrap">
+        <button class="sm primary" onclick="activateLink('${i.id}')">فعال‌سازی</button>
+        <button class="sm" onclick="pingOne('${i.id}', this)">پینگ</button>
+        <button class="sm danger" onclick="delLink('${i.id}')">حذف</button>
+      </td>
+    </tr>`).join('')
+    : `<tr><td colspan="6"><div class="empty"><b>${filtered ? 'نتیجه‌ای برای این فیلتر نیست' : 'هیچ لینکی ثبت نشده'}</b>
+        ${filtered ? 'فیلتر را پاک کنید یا عبارت دیگری بجویید'
+                   : 'از کادر بالا یک لینک vless/vmess/trojan اضافه کنید'}</div></td></tr>`;
+}
+
+async function addLinks() {
+  const text = $('linkInput').value.trim();
+  if (!text) return;
+  $('linkMsg').innerHTML = '<span class="spinner"></span>';
+  const r = await api('/api/links', {method:'POST', headers:{'Content-Type':'application/json'},
+                                     body: JSON.stringify({text})});
+  $('linkMsg').textContent = r.ok ? `${r.added} لینک اضافه شد` : (r.msg || 'خطا');
+  toast(r.ok ? `${r.added} لینک اضافه شد` : (r.msg || 'خطا'), !r.ok);
+  if (r.ok) { $('linkInput').value = ''; loadLinks(); refreshOutboundSummary(); }
+}
+
+async function activateLink(id) {
+  toast('در حال اعمال…');
+  const r = await api(`/api/links/${id}/activate`, {method:'POST'});
+  toast(r.ok ? `خروجی: ${r.name}` : (r.msg || 'خطا'), !r.ok);
+  loadLinks(); refreshSystem(); refreshOutboundSummary();
+}
+async function delLink(id) {
+  await api(`/api/links/${id}`, {method:'DELETE'});
+  loadLinks(); refreshOutboundSummary();
+}
+async function pingAll() {
+  toast('در حال پینگ همه لینک‌ها…');
+  await api('/api/links/ping', {method:'POST'});
+  toast('پینگ انجام شد');
+  if (currentView === 'links') loadLinks();
+  if (currentView === 'outbounds') loadOutbounds();
+  refreshOutboundSummary();
+}
+async function pingOne(id, btn) {
+  btn.innerHTML = '<span class="spinner"></span>';
+  const r = await api(`/api/links/${id}/ping`, {method:'POST'});
+  btn.textContent = 'پینگ';
+  if (r.ms != null) btn.textContent = r.ms + 'ms';
+  loadLinks();
+}
+
+/* ---------------- outbounds ---------------- */
+async function loadOutbounds() {
+  const o = await api('/api/outbounds');
+  if (o.error) return;
+  const a = o.active;
+  $('activeBox').innerHTML = a ? `
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <div style="font-size:15px;font-weight:700;margin-bottom:6px">${esc(a.name)}</div>
+        <div class="muted">${protoPill(a.protocol)} &nbsp; ${esc(a.host)}:${a.port}</div>
+      </div>
+      <span class="badge on">در حال استفاده</span>
+    </div>` : `<div class="empty"><b>خروجی انتخاب نشده</b>از لیست پایین یکی را فعال کنید</div>`;
+
+  $('bestBody').innerHTML = (o.best && o.best.length) ? o.best.map(i => `
+    <tr class="${i.active ? 'active-row' : ''}">
+      <td>${esc(i.name)}</td>
+      <td>${protoPill(i.protocol)}</td>
+      <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">${esc(i.host)}:${i.port}</td>
+      <td>${latHtml(i.ping_ms)}</td>
+      <td><button class="sm primary" onclick="activateLink('${i.id}')">انتخاب</button></td>
+    </tr>`).join('')
+    : `<tr><td colspan="5"><div class="empty"><b>خروجی سالمی نیست</b>ابتدا «پینگ همه» را بزنید</div></td></tr>`;
+}
+
+async function autoBest() {
+  $('outMsg').innerHTML = '<span class="spinner"></span> در حال یافتن بهترین…';
+  const r = await api('/api/outbounds/auto', {method:'POST'});
+  $('outMsg').textContent = r.ok ? `بهترین: ${r.name} (${r.ms}ms)` : (r.msg || 'خطا');
+  toast(r.ok ? `خروجی: ${r.name} — ${r.ms}ms` : (r.msg || 'خطا'), !r.ok);
+  if (currentView === 'outbounds') loadOutbounds();
+  refreshOutboundSummary();
+}
+
+async function testTunnel() {
+  toast('در حال تست اتصال…');
+  const r = await api('/api/test', {method:'POST'});
+  const msg = r.ok ? `اتصال برقرار · IP خروجی: ${r.egress_ip || '—'} · ${r.latency_ms}ms`
+                   : `اتصال ناموفق: ${r.error || r.http_code || '—'}`;
+  toast(msg, !r.ok);
+  if (currentView === 'outbounds') $('outMsg').textContent = msg;
+}
+
+/* ---------------- subs ---------------- */
+async function loadSubs() {
+  const subs = await api('/api/subs');
+  $('subsBody').innerHTML = (subs && subs.length) ? subs.map(s => `
+    <tr>
+      <td>${esc(s.name)}</td>
+      <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11px;
+                 max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.url)}</td>
+      <td><span class="badge info">${s.count || 0}</span></td>
+      <td class="muted">${s.last_fetch ? new Date(s.last_fetch*1000).toLocaleString('fa-IR') : '—'}</td>
+      <td style="white-space:nowrap">
+        <button class="sm" onclick="refreshSub('${s.id}')">به‌روزرسانی</button>
+        <button class="sm danger" onclick="delSub('${s.id}')">حذف</button>
+      </td>
+    </tr>`).join('')
+    : `<tr><td colspan="5"><div class="empty"><b>ساب‌اسکرایبی اضافه نشده</b>
+        آدرس ساب خود را بالا وارد کنید</div></td></tr>`;
+}
+async function addSub() {
+  const url = $('subUrl').value.trim();
+  if (!url) return;
+  $('subMsg').innerHTML = '<span class="spinner"></span>';
+  const r = await api('/api/subs', {method:'POST', headers:{'Content-Type':'application/json'},
+                                    body: JSON.stringify({url, name: $('subName').value})});
+  $('subMsg').textContent = r.ok ? `${r.added} لینک دریافت شد` : (r.msg || 'خطا');
+  toast(r.ok ? `${r.added} لینک دریافت شد` : (r.msg || 'خطا'), !r.ok);
+  if (r.ok) { $('subUrl').value = ''; $('subName').value = ''; loadSubs(); refreshOutboundSummary(); }
+}
+async function refreshSub(id) {
+  toast('در حال دریافت…');
+  const r = await api(`/api/subs/${id}/refresh`, {method:'POST'});
+  toast(r.ok ? `${r.added} لینک` : (r.msg || 'خطا'), !r.ok);
+  loadSubs(); refreshOutboundSummary();
+}
+async function delSub(id) {
+  await api(`/api/subs/${id}`, {method:'DELETE'});
+  loadSubs(); refreshOutboundSummary();
+}
+
+/* ---------------- cdn ---------------- */
+async function loadCdn() {
+  $('cdnGrid').innerHTML = '<div class="muted">در حال پینگ…</div>';
+  const r = await api('/api/cdn');
+  const byId = {};
+  (r.ping || []).forEach(p => byId[p.id] = p);
+  $('cdnGrid').innerHTML = (r.cdn || []).map(c => {
+    const p = byId[c.id] || {};
+    const ms = p.ms;
+    const pct = ms == null ? 0 : Math.max(8, Math.min(100, 100 - Math.min(ms / 6, 92)));
+    return `<div class="cdn-item">
+      <div class="nm">${esc(c.label)}</div>
+      <div class="dm">${esc(p.domain || c.domains[0])}</div>
+      <div style="margin-top:8px">${latHtml(ms)}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }).join('');
+}
+
+/* ---------------- config ---------------- */
+async function loadCfg() {
+  const r = await api('/api/config');
+  $('cfgBox').value = JSON.stringify(r, null, 2);
+  $('cfgMsg').textContent = '';
+}
+async function saveCfg() {
+  let data;
+  try { data = JSON.parse($('cfgBox').value); }
+  catch (e) { $('cfgMsg').textContent = 'JSON نامعتبر'; return; }
+  const r = await api('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+                                      body: JSON.stringify(data)});
+  $('cfgMsg').textContent = r.ok ? '✓ ' + (r.msg || 'ذخیره شد') : '✗ ' + (r.msg || 'خطا');
+}
+
+/* ---------------- clients ---------------- */
+async function loadClients() {
+  const list = await api('/api/clients');
+  $('clientsBody').innerHTML = (list && list.length) ? list.map(ip => `
+    <tr><td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace">${esc(ip)}</td>
+        <td><span class="badge on">فعال</span></td>
+        <td><button class="sm danger" onclick="delClient('${ip}')">حذف</button></td></tr>`).join('')
+    : `<tr><td colspan="3"><div class="empty"><b>کلاینتی ثبت نشده</b>IP اضافه کنید</div></td></tr>`;
+}
+async function addClient() {
+  const ip = $('ipInput').value.trim(); if (!ip) return;
+  const r = await api('/api/clients', {method:'POST', headers:{'Content-Type':'application/json'},
+                                       body: JSON.stringify({ip})});
+  if (!r.ok) toast(r.msg || 'خطا', true);
+  $('ipInput').value = ''; loadClients();
+}
+async function delClient(ip) {
+  await api('/api/clients', {method:'DELETE', headers:{'Content-Type':'application/json'},
+                             body: JSON.stringify({ip})});
+  loadClients();
+}
+
+/* ---------------- users ---------------- */
+async function loadUsers() {
+  const list = await api('/api/users');
+  $('usersBody').innerHTML = (list || []).map(u => `
+    <tr><td>${esc(u)}</td>
+        <td>${u === 'admin' ? '<span class="muted">—</span>' :
+             `<button class="sm danger" onclick="delUser('${esc(u)}')">حذف</button>`}</td></tr>`).join('');
+}
+async function addUser() {
+  const u = $('nu').value.trim(), p = $('np').value;
+  const r = await api('/api/users', {method:'POST', headers:{'Content-Type':'application/json'},
+                                     body: JSON.stringify({username:u, password:p})});
+  if (!r.ok) return toast(r.msg || 'خطا', true);
+  $('nu').value = ''; $('np').value = ''; loadUsers(); toast('کاربر اضافه شد');
+}
+async function delUser(n) {
+  const r = await api('/api/users/' + encodeURIComponent(n), {method:'DELETE'});
+  if (!r.ok) return toast(r.msg, true);
+  loadUsers(); toast('حذف شد');
+}
+
+/* ---------------- logs ---------------- */
+async function loadLog(which) {
+  const r = await api('/api/log?which=' + which);
+  $('logBox').textContent = r.log || '(خالی)';
+}
+
+/* ---------------- init ---------------- */
+refreshSystem();
+refreshTraffic();
+refreshOutboundSummary();
+loadNet();
+drawChart([]);
+setInterval(refreshSystem, 5000);
+refreshStats();
+setInterval(refreshStats, 3000);
+setInterval(refreshOutboundSummary, 15000);
+setInterval(refreshTraffic, 2000);
+setInterval(() => { if (currentView === 'logs') loadLog(logWhich); }, 4000);
+window.addEventListener('resize', () => drawChart(lastPoints));
+</script>
+
+{% endif %}
+</body>
+</html>

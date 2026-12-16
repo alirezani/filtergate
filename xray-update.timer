@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check for new Xray-core release
+
+[Timer]
+OnCalendar=*-*-* 04:17:00
+Persistent=true
+RandomizedDelaySec=1800
+
+[Install]
+WantedBy=timers.target
