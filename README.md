@@ -1,5 +1,15 @@
 # FilterGate — روتر شفاف ضد فیلتر با پنل وب
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ee6a8.svg)](https://github.com/alirezani/filtergate/blob/main/LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Debian%20%7C%20Ubuntu%20%7C%20Fedora%20%7C%20Arch-4ea1ff.svg)]()
+[![Core](https://img.shields.io/badge/core-Xray--core-a78bfa.svg)](https://github.com/XTLS/Xray-core)
+[![Stars](https://img.shields.io/github/stars/alirezani/filtergate?style=flat&color=ffb020)](https://github.com/alirezani/filtergate/stargazers)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | sudo bash
+```
+
+
 روتر نرم‌افزاری لینوکسی با **دو کارت شبکه**: کارت WAN به اینترنت، کارت LAN به شبکه داخلی.
 کل ترافیک کلاینت‌ها بدون هیچ تنظیمی روی گوشی/لپ‌تاپ از تونل عبور می‌کند.
 
@@ -17,7 +27,23 @@
 
 ---
 
-## نصب با یک دستور
+## نصب آسان
+
+**یک خط — بدون کلون:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | sudo bash
+```
+
+**یا با کلون:**
+
+```bash
+git clone https://github.com/alirezani/filtergate.git
+cd filtergate
+sudo bash install.sh
+```
+
+**یا از فایل tar.gz:**
 
 ```bash
 tar xzf filtergate.tar.gz
@@ -103,6 +129,7 @@ DNS     : 192.168.10.1
 ├── subscriptions.json   # ساب‌اسکرایب‌ها
 ├── active_outbound.json # خروجی فعال
 ├── panel_auth.json      # کاربران پنل (هش)
+├── get.sh               # نصب آسان با یک دستور (دانلود + نصب)
 ├── setup-net.sh         # قواعد iptables / NAT / dnsmasq
 ├── detect-net.sh        # تشخیص خودکار کارت‌ها و IP
 ├── vpn.json             # پروفایل‌های VPN
