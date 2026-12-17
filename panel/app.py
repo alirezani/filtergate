@@ -38,6 +38,21 @@ except Exception as ex:
     vm = None
     print("vpn_manager import failed:", ex, file=sys.stderr)
 
+def _opt(name):
+    try:
+        return __import__(name)
+    except Exception as ex:
+        print(f"{name} import failed: {ex}", file=sys.stderr)
+        return None
+
+limits   = _opt("limits")
+backup   = _opt("backup")
+security = _opt("security")
+notifier = _opt("notifier")
+pupdate  = _opt("panel_update")
+history  = _opt("history")
+i18n     = _opt("i18n")
+
 # ---- secret ----
 if os.path.exists(SECRET):
     app_secret = open(SECRET, "rb").read()
@@ -143,18 +158,54 @@ def net_required(f):
 # ============================================================
 #  auth
 # ============================================================
+def _client_ip():
+    xf = request.headers.get("X-Forwarded-For", "")
+    if xf:
+        return xf.split(",")[0].strip()
+    return request.remote_addr or "0.0.0.0"
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    ip = _client_ip()
     if request.method == "POST":
+        # --- قفل پس از تلاش‌های ناموفق ---
+        if security:
+            st = security.check(ip)
+            if st.get("locked"):
+                return render_template("index.html", login=True,
+                                       lang=session.get("lang", "fa"),
+                                       t=(i18n.strings(session.get("lang", "fa")) if i18n else {}),
+                                       dir=(i18n.direction(session.get("lang", "fa")) if i18n else "rtl"),
+                                       error=f"ورود قفل است — {st['seconds']} ثانیه صبر کنید")
+
         u = request.form.get("username", "").strip()
         p = request.form.get("password", "")
         users = load_users()
         if u in users and check_password_hash(users[u], p):
             session["user"] = u
+            if security:
+                security.success(ip)
+                security.audit("login_ok", f"user={u} ip={ip}")
             return redirect("/")
+
+        left = ""
+        if security:
+            r = security.fail(ip, u)
+            security.audit("login_fail", f"user={u} ip={ip}")
+            left = f" — {r['left']} تلاش باقی مانده" if not r.get("locked") \
+                   else f" — {r['seconds']} ثانیه قفل شد"
+        lang = session.get("lang", "fa")
         return render_template("index.html", login=True,
-                               error="نام کاربری یا رمز اشتباه است")
-    return render_template("index.html", login=True)
+                               lang=lang,
+                               t=(i18n.strings(lang) if i18n else {}),
+                               dir=(i18n.direction(lang) if i18n else "rtl"),
+                               error=(i18n.get("login.error", lang) if i18n
+                                      else "نام کاربری یا رمز اشتباه است") + left)
+    lang = session.get("lang", "fa")
+    return render_template("index.html", login=True, lang=lang,
+                           t=(i18n.strings(lang) if i18n else {}),
+                           dir=(i18n.direction(lang) if i18n else "rtl"))
 
 @app.route("/logout")
 def logout():
@@ -164,7 +215,11 @@ def logout():
 @app.route("/")
 @login_required
 def index():
-    return render_template("index.html", login=False, cfg=env(), user=session["user"])
+    lang = session.get("lang", "fa")
+    return render_template("index.html", login=False, cfg=env(),
+                           user=session["user"], lang=lang,
+                           t=(i18n.strings(lang) if i18n else {}),
+                           dir=(i18n.direction(lang) if i18n else "rtl"))
 
 # ============================================================
 #  API: status / traffic / system
@@ -1137,7 +1192,301 @@ def api_user_del(name):
     save_users(users)
     return jsonify(ok=True)
 
+# ============================================================
+#  API: کنترل مصرف کلاینت‌ها
+# ============================================================
+@app.route("/api/limits")
+@login_required
+def api_limits():
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
+    return jsonify(clients=limits.list_limits(),
+                   enabled=env().get("CLIENT_LIMITS", "1") == "1")
+
+@app.route("/api/limits", methods=["POST"])
+@login_required
+def api_limits_add():
+    d = request.get_json(force=True) or {}
+    r = limits.add_client(d.get("ip", ""), d.get("name", ""),
+                          d.get("down_mbps", 0), d.get("up_mbps", 0),
+                          d.get("quota_mb", 0))
+    return jsonify(r)
+
+@app.route("/api/limits/<ip>/speed", methods=["POST"])
+@login_required
+def api_limits_speed(ip):
+    d = request.get_json(force=True) or {}
+    return jsonify(limits.apply_speed(ip, d.get("down_mbps", 0), d.get("up_mbps", 0)))
+
+@app.route("/api/limits/<ip>/block", methods=["POST"])
+@login_required
+def api_limits_block(ip):
+    d = request.get_json(force=True) or {}
+    return jsonify(limits.set_blocked(ip, bool(d.get("blocked", True))))
+
+@app.route("/api/limits/<ip>/reset", methods=["POST"])
+@login_required
+def api_limits_reset(ip):
+    return jsonify(limits.reset_usage(ip))
+
+@app.route("/api/limits/<ip>", methods=["DELETE"])
+@login_required
+def api_limits_del(ip):
+    return jsonify(limits.remove_client(ip))
+
+
+# ============================================================
+#  API: بکاپ و بازگردانی
+# ============================================================
+@app.route("/api/backup")
+@login_required
+def api_backup_list():
+    if not backup:
+        return jsonify(ok=False, msg="ماژول backup بارگذاری نشده"), 500
+    return jsonify(items=backup.list_backups())
+
+@app.route("/api/backup", methods=["POST"])
+@login_required
+def api_backup_create():
+    d = request.get_json(force=True) or {}
+    r = backup.create(d.get("note", ""))
+    if security:
+        security.audit("backup_created", r.get("file", ""))
+    return jsonify(r)
+
+@app.route("/api/backup/restore", methods=["POST"])
+@login_required
+def api_backup_restore():
+    d = request.get_json(force=True) or {}
+    r = backup.restore(d.get("file", ""))
+    if security:
+        security.audit("backup_restored", d.get("file", ""))
+    return jsonify(r)
+
+@app.route("/api/backup/<name>/download")
+@login_required
+def api_backup_download(name):
+    from flask import send_from_directory
+    if "/" in name or ".." in name:
+        return jsonify(ok=False, msg="نام نامعتبر"), 400
+    return send_from_directory(f"{BASE}/backups", name, as_attachment=True)
+
+
+# ============================================================
+#  API: امنیت پنل
+# ============================================================
+@app.route("/api/security")
+@login_required
+def api_security():
+    return jsonify(
+        cert=security.cert_info() if security else {},
+        audit=(security.audit_tail(120) if security else ""),
+        https=env().get("PANEL_HTTPS", "1") == "1",
+        max_tries=int(env().get("LOGIN_MAX_TRIES", 5) or 5),
+        lock_sec=int(env().get("LOGIN_LOCK_SEC", 600) or 600),
+    )
+
+@app.route("/api/security/cert", methods=["POST"])
+@login_required
+def api_security_cert():
+    r = security.ensure_cert()
+    if security:
+        security.audit("cert_generated", str(r.get("ok")))
+    return jsonify(r)
+
+
+# ============================================================
+#  API: اعلان‌ها (تلگرام / وبهوک)
+# ============================================================
+@app.route("/api/notify")
+@login_required
+def api_notify_get():
+    if not notifier:
+        return jsonify(ok=False, msg="ماژول notifier بارگذاری نشده"), 500
+    c = notifier.load_config()
+    # توکن کامل برنگردان
+    if c.get("token"):
+        c["token_masked"] = c["token"][:10] + "…"
+        c.pop("token", None)
+    return jsonify(c)
+
+@app.route("/api/notify", methods=["POST"])
+@login_required
+def api_notify_save():
+    d = request.get_json(force=True) or {}
+    if not d.get("token"):
+        d.pop("token", None)
+    c = notifier.save_config(d)
+    if security:
+        security.audit("notify_saved", str(bool(c.get("token"))))
+    return jsonify(ok=True, msg="ذخیره شد")
+
+@app.route("/api/notify/test", methods=["POST"])
+@login_required
+def api_notify_test():
+    return jsonify(notifier.test())
+
+
+# ============================================================
+#  API: به‌روزرسانی پنل
+# ============================================================
+@app.route("/api/panel/version")
+@login_required
+def api_panel_version():
+    return jsonify(current=pupdate.current_version() if pupdate else "1.0.0",
+                   repo=env().get("PANEL_REPO", "alirezani/filtergate"))
+
+@app.route("/api/panel/check")
+@login_required
+def api_panel_check():
+    if not pupdate:
+        return jsonify(ok=False, msg="ماژول آپدیت بارگذاری نشده"), 500
+    return jsonify(pupdate.check())
+
+@app.route("/api/panel/update", methods=["POST"])
+@login_required
+def api_panel_update():
+    d = request.get_json(force=True) or {}
+    r = pupdate.apply(d.get("url"))
+    if security:
+        security.audit("panel_update", str(r.get("ok")))
+    return jsonify(r)
+
+
+# ============================================================
+#  API: مسیریابی هوشمند / لیست سفید
+# ============================================================
+@app.route("/api/bypass")
+@login_required
+@core_required
+def api_bypass_get():
+    return jsonify(xm.build_bypass_preview())
+
+@app.route("/api/bypass", methods=["POST"])
+@login_required
+@core_required
+def api_bypass_save():
+    d = request.get_json(force=True) or {}
+    data = {
+        "enabled": bool(d.get("enabled", True)),
+        "domains": [x.strip() for x in (d.get("domains") or []) if x.strip()],
+        "ips": [x.strip() for x in (d.get("ips") or []) if x.strip()],
+    }
+    xm.save_bypass(data)
+    return jsonify(ok=True, msg="لیست سفید ذخیره شد", bypass=data,
+                   rules=xm.build_bypass_preview()["rules"])
+
+
+# ============================================================
+#  API: تاریخچه ترافیک
+# ============================================================
+@app.route("/api/history")
+@login_required
+def api_history():
+    if not history:
+        return jsonify(ok=False, msg="ماژول history بارگذاری نشده"), 500
+    days = int(request.args.get("days", 7) or 7)
+    return jsonify(daily=history.summary(days), hourly=history.hourly(24),
+                   events=history.events(60))
+
+@app.route("/api/stream/traffic")
+@login_required
+def api_stream_traffic():
+    """Server-Sent Events: نرخ ترافیک زنده"""
+    from flask import Response
+    e = env()
+    wan = e.get("WAN_IF", "eth0")
+    lan = e.get("LAN_IF", "eth1")
+    wifi = e.get("WIFI_IF", "")
+
+    def stat(iface, d):
+        try:
+            return int(open(f"/sys/class/net/{iface}/statistics/{d}_bytes").read())
+        except Exception:
+            return 0
+
+    def gen():
+        prev = {}
+        for _ in range(1800):     # حداکثر ۳۰ دقیقه
+            now = time.time()
+            payload = {"t": int(now)}
+            for key, iface in (("wan", wan), ("lan", lan), ("wifi", wifi)):
+                if not iface:
+                    continue
+                rx, tx = stat(iface, "rx_bytes"), stat(iface, "tx_bytes")
+                p = prev.get(key)
+                if p:
+                    dt = max(0.5, now - p[2])
+                    payload[key] = {"if": iface,
+                                    "rate_rx": int(max(0, rx - p[0]) / dt),
+                                    "rate_tx": int(max(0, tx - p[1]) / dt),
+                                    "rx": rx, "tx": tx}
+                prev[key] = (rx, tx, now)
+            if history and payload.get("wan"):
+                try:
+                    history.sample(wan, payload["wan"]["rx"], payload["wan"]["tx"])
+                except Exception:
+                    pass
+            yield f"data: {json.dumps(payload)}\n\n"
+            time.sleep(2)
+
+    return Response(gen(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ============================================================
+#  API: اعلان آپدیت در هدر + وضعیت پشتیبان
+# ============================================================
+@app.route("/api/fallback/status")
+@login_required
+@core_required
+def api_fallback_status():
+    try:
+        st = json.load(open(f"{BASE}/fallback_state.json", encoding="utf-8"))
+    except Exception:
+        st = {"current": None, "fails": 0, "since": 0}
+    return jsonify(state=st,
+                   enabled=env().get("FALLBACK_ENABLED", "1") == "1",
+                   interval=int(env().get("FALLBACK_CHECK_SEC", 60) or 60))
+
+
+@app.route("/api/udp/status")
+@login_required
+def api_udp_status():
+    binp = env().get("TUN2SOCKS_BIN", "/usr/local/bin/tun2socks")
+    r = subprocess.run(["systemctl", "is-active", "tun2socks"],
+                       capture_output=True, text=True, timeout=10)
+    return jsonify(enabled=env().get("UDP_RELAY", "1") == "1",
+                   installed=os.path.exists(binp),
+                   service=(r.stdout or "").strip())
+
+
+# ============================================================
+#  API: زبان
+# ============================================================
+@app.route("/api/lang", methods=["GET", "POST"])
+def api_lang():
+    if request.method == "POST":
+        d = request.get_json(force=True) or {}
+        lang = d.get("lang", "fa")
+        session["lang"] = "en" if lang == "en" else "fa"
+        return jsonify(ok=True, lang=session["lang"])
+    return jsonify(lang=session.get("lang", "fa"),
+                   strings=(i18n.strings(session.get("lang", "fa")) if i18n else {}))
+
+
 if __name__ == "__main__":
     env_data = env()
-    app.run(host=env_data.get("PANEL_BIND", "0.0.0.0"),
-            port=int(env_data.get("PANEL_PORT", 8080)))
+    port = int(env_data.get("PANEL_PORT", 8080))
+    host = env_data.get("PANEL_BIND", "0.0.0.0")
+
+    ssl_ctx = None
+    if env_data.get("PANEL_HTTPS", "1") == "1" and security:
+        c = security.ensure_cert()
+        if c.get("ok"):
+            ssl_ctx = (c["cert"], c["key"])
+
+    if ssl_ctx:
+        app.run(host=host, port=port, ssl_context=ssl_ctx, threaded=True)
+    else:
+        app.run(host=host, port=port, threaded=True)

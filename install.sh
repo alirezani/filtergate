@@ -41,15 +41,16 @@ if [[ "$PKG" == "apt" ]]; then
         iptables iproute2 curl unzip jq python3 python3-pip python3-venv \
         net-tools conntrack dnsmasq redsocks hostapd iw wireless-tools \
         openvpn wireguard-tools openconnect sstp-client \
-        strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp
+        strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp \
+        openssl zip unzip
 elif [[ "$PKG" == "dnf" || "$PKG" == "yum" ]]; then
     $PKG install -y -q iptables iproute curl unzip jq python3 python3-pip \
         net-tools conntrack-tools dnsmasq redsocks hostapd iw \
-        openvpn wireguard-tools openconnect strongswan xl2tpd ppp
+        openvpn wireguard-tools openconnect strongswan xl2tpd ppp openssl zip
 else
     pacman -Sy --noconfirm iptables iproute2 curl unzip jq python python-pip \
         net-tools conntrack-tools dnsmasq redsocks hostapd iw \
-        openvpn wireguard-tools openconnect strongswan xl2tpd ppp
+        openvpn wireguard-tools openconnect strongswan xl2tpd ppp openssl zip
 fi
 ok "پکیج ها نصب شدند"
 
@@ -75,8 +76,37 @@ cp    "$SRC_DIR/redsocks.conf"  /etc/redsocks.conf
 cp    "$SRC_DIR/psiphon.config" "$DEST/psiphon.config"
 cp    "$SRC_DIR/detect-net.sh"   "$DEST/detect-net.sh"
 chmod +x "$DEST/setup-net.sh"
+
+# ---------- tun2socks (برای عبور UDP) ----------
+step "نصب tun2socks"
+T2S_URL="https://github.com/xjasonlyu/tun2socks/releases/latest/download"
+T2S_ARCH=""
+case "$(uname -m)" in
+    x86_64|amd64) T2S_ARCH="tun2socks-linux-amd64.zip" ;;
+    aarch64|arm64) T2S_ARCH="tun2socks-linux-arm64.zip" ;;
+    armv7l)       T2S_ARCH="tun2socks-linux-armv7.zip" ;;
+esac
+if [[ -n "$T2S_ARCH" ]]; then
+    TMPT2S=$(mktemp -d)
+    if curl -fsSL --retry 2 --connect-timeout 20 -o "$TMPT2S/t.zip" "$T2S_URL/$T2S_ARCH"; then
+        unzip -qo "$TMPT2S/t.zip" -d "$TMPT2S" 2>/dev/null || true
+        BIN=$(find "$TMPT2S" -name 'tun2socks*' -type f | head -1)
+        if [[ -n "$BIN" ]]; then
+            install -m755 "$BIN" /usr/local/bin/tun2socks
+            ok "tun2socks نصب شد"
+        else
+            warn "tun2socks از بسته پیدا نشد"
+        fi
+    else
+        warn "دانلود tun2socks ناموفق — UDP غیرفعال می‌ماند"
+    fi
+    rm -rf "$TMPT2S"
+else
+    warn "معماری $T2S_ARCH پشتیبانی نمی‌شود"
+fi
 chmod +x "$DEST/lib/"*.py
-mkdir -p /etc/hostapd /etc/dnsmasq.d /etc/wireguard "$DEST/vpn"
+mkdir -p /etc/hostapd /etc/dnsmasq.d /etc/wireguard "$DEST/vpn" "$DEST/backups"
+cp "$SRC_DIR/VERSION" "$DEST/VERSION" 2>/dev/null || echo "1.1.0" > "$DEST/VERSION"
 ok "ساختار آماده"
 
 # ---------- venv پنل ----------
@@ -91,7 +121,7 @@ step "ساخت کاربر fgpanel"
 if ! id -u fgpanel >/dev/null 2>&1; then
     useradd -r -s /usr/sbin/nologin fgpanel
 fi
-chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib"
+chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib" "$DEST/backups" "$DEST/ssl"
 chown root:fgpanel "$DEST/config.env" 2>/dev/null || true
 chmod 640 "$DEST/config.env"
 ok "کاربر ساخته شد"
@@ -189,6 +219,22 @@ fgpanel ALL=(root) NOPASSWD: /sbin/ip addr *
 fgpanel ALL=(root) NOPASSWD: /sbin/ip route *
 fgpanel ALL=(root) NOPASSWD: /sbin/ip link *
 fgpanel ALL=(root) NOPASSWD: /usr/sbin/iw *
+# --- کنترل مصرف کلاینت‌ها (tc / iptables) ---
+fgpanel ALL=(root) NOPASSWD: /sbin/tc *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/tc *
+fgpanel ALL=(root) NOPASSWD: /sbin/iptables *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/iptables *
+# --- سرویس‌های جدید ---
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-watchdog
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-watchdog
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-watchdog
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart tun2socks
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-backup
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-panel
+# --- بکاپ روزانه ---
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/venv/bin/python /opt/filtergate/lib/backup.py *
+# --- گواهی HTTPS ---
+fgpanel ALL=(root) NOPASSWD: /usr/bin/openssl *
 EOF
 chmod 440 /etc/sudoers.d/filtergate
 visudo -c -f /etc/sudoers.d/filtergate >/dev/null || { err "sudoers نامعتبر"; exit 1; }
@@ -201,6 +247,10 @@ cp "$SRC_DIR/psiphon.service"     /etc/systemd/system/filtergate-psiphon.service
 cp "$SRC_DIR/panel.service"       /etc/systemd/system/filtergate-panel.service
 cp "$SRC_DIR/xray-update.service" /etc/systemd/system/filtergate-xray-update.service
 cp "$SRC_DIR/xray-update.timer"   /etc/systemd/system/filtergate-xray-update.timer
+cp "$SRC_DIR/tun2socks.service"   /etc/systemd/system/tun2socks.service
+cp "$SRC_DIR/watchdog.service"    /etc/systemd/system/filtergate-watchdog.service
+cp "$SRC_DIR/backup.service"      /etc/systemd/system/filtergate-backup.service
+cp "$SRC_DIR/backup.timer"        /etc/systemd/system/filtergate-backup.timer
 systemctl daemon-reload
 
 # hostapd پیش‌فرض غیرفعال است تا در حالت کلاینت تداخل نکند
@@ -210,7 +260,17 @@ systemctl enable redsocks
 systemctl enable filtergate-xray
 systemctl enable filtergate-panel
 systemctl enable --now filtergate-xray-update.timer
+systemctl enable --now filtergate-backup.timer
+systemctl enable filtergate-watchdog
 systemctl start filtergate-panel
+
+# UDP relay (اگر tun2socks نصب شده باشد)
+if [[ -x /usr/local/bin/tun2socks ]]; then
+    systemctl enable --now tun2socks 2>/dev/null || warn "tun2socks اجرا نشد"
+    ok "UDP relay فعال شد"
+else
+    warn "tun2socks نصب نیست — UDP فقط TCP عبور می‌کند"
+fi
 ok "سرویس ها نصب و فعال شدند"
 
 # ---------- رمز ادمین ----------

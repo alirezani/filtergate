@@ -1,0 +1,17 @@
+[Unit]
+Description=FilterGate health watchdog (auto failover)
+After=network.target filtergate-xray.service
+Wants=filtergate-xray.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/filtergate
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/filtergate/venv/bin/python /opt/filtergate/lib/watchdog.py
+Restart=always
+RestartSec=20
+User=root
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

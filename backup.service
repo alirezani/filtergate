@@ -1,0 +1,9 @@
+[Unit]
+Description=FilterGate daily backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/filtergate
+ExecStart=/opt/filtergate/venv/bin/python /opt/filtergate/lib/backup.py daily
+User=fgpanel
+Group=fgpanel

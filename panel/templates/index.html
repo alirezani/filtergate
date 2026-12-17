@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="{{ lang|default('fa') }}" dir="{{ dir|default('rtl') }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -194,12 +194,15 @@
             border-radius:16px;padding:28px;box-shadow:var(--glow)">
   <h1 style="font-size:19px;margin:0 0 4px;background:linear-gradient(90deg,var(--blue),var(--green));
              -webkit-background-clip:text;background-clip:text;color:transparent">FilterGate</h1>
-  <p class="muted" style="margin:0 0 20px">پنل مدیریت تونل و خروجی‌ها</p>
+  <p class="muted" style="margin:0 0 20px">{{ t.get('login.title', 'ورود به پنل') }}</p>
   <form method="post">
-    <input name="username" placeholder="نام کاربری" style="width:100%;margin-bottom:10px">
-    <input type="password" name="password" placeholder="رمز" style="width:100%;margin-bottom:14px">
-    <button class="primary" style="width:100%">ورود</button>
+    <input name="username" placeholder="{{ t.get('login.user', 'نام کاربری') }}" style="width:100%;margin-bottom:10px">
+    <input type="password" name="password" placeholder="{{ t.get('login.pass', 'رمز عبور') }}" style="width:100%;margin-bottom:14px">
+    <button class="primary" style="width:100%">{{ t.get('login.submit', 'ورود') }}</button>
   </form>
+  <p style="text-align:center;margin:14px 0 0;font-size:12px">
+    <a href="#" onclick="switchLang('{{ 'fa' if lang == 'en' else 'en' }}');return false">{{ t.get('lang.other', 'English') }}</a>
+  </p>
   {% if error %}<p style="color:var(--red);margin-top:14px;font-size:13px">{{ error }}</p>{% endif %}
 </div>
 
@@ -209,30 +212,39 @@
   <span class="muted">{{ user }} · {{ cfg.WAN_IF }} → {{ cfg.LAN_IF }} ({{ cfg.LAN_IP }})</span>
   <span class="spacer"></span>
   <span id="hdrCore" class="badge off">هسته</span>
-  <button id="themeBtn" class="sm ghost" onclick="toggleTheme()" title="تغییر روشن/تاریک">☾ تاریک</button>
-  <a href="/logout">خروج</a>
+  <button id="langBtn" class="sm ghost" onclick="switchLang()"
+          title="{{ t.get('lang.other', 'English') }}">{{ 'EN' if lang != 'en' else 'فا' }}</button>
+  <button id="themeBtn" class="sm ghost" onclick="toggleTheme()" title="{{ t.get('common.light', 'روشن') }}/{{ t.get('common.dark', 'تاریک') }}">☾</button>
+  <a href="/logout">{{ t.get('common.logout', 'خروج') }}</a>
 </header>
 
 <div class="wrap">
   <nav>
-    <div class="sec">نمای کلی</div>
-    <button data-view="dashboard" class="active"><span class="ico">◉</span> داشبورد</button>
-    <div class="sec">شبکه</div>
-    <button data-view="network"><span class="ico">▦</span> کارت‌های شبکه</button>
-    <button data-view="wifi"><span class="ico">◍</span> Wi-Fi و اکسس‌پوینت</button>
-    <div class="sec">خروجی‌ها</div>
-    <button data-view="outbounds"><span class="ico">⇄</span> خروجی‌ها</button>
-    <button data-view="links"><span class="ico">⛓</span> لینک‌ها و پینگ</button>
-    <button data-view="subs"><span class="ico">↻</span> ساب‌اسکرایب</button>
-    <button data-view="cdn"><span class="ico">☁</span> CDN لبه</button>
-    <button data-view="vpn"><span class="ico">⛨</span> VPN (OpenVPN/L2TP/…)</button>
-    <div class="sec">هسته</div>
-    <button data-view="core"><span class="ico">⚙</span> هسته Xray</button>
-    <button data-view="config"><span class="ico">{}</span> کانفیگ</button>
-    <button data-view="clients"><span class="ico">▤</span> کلاینت‌ها</button>
-    <div class="sec">سیستم</div>
-    <button data-view="logs"><span class="ico">▥</span> لاگ‌ها</button>
-    <button data-view="users"><span class="ico">☺</span> کاربران</button>
+    <div class="sec">{{ t.get('nav.overview', 'نمای کلی') }}</div>
+    <button data-view="dashboard" class="active"><span class="ico">◉</span> {{ t.get('nav.dashboard', 'داشبورد') }}</button>
+    <button data-view="history"><span class="ico">▧</span> {{ t.get('nav.history', 'تاریخچه') }}</button>
+    <div class="sec">{{ t.get('nav.network', 'شبکه') }}</div>
+    <button data-view="network"><span class="ico">▦</span> {{ t.get('nav.cards', 'کارت‌های شبکه') }}</button>
+    <button data-view="wifi"><span class="ico">◍</span> {{ t.get('nav.wifi', 'Wi-Fi و اکسس‌پوینت') }}</button>
+    <div class="sec">{{ t.get('nav.outbounds', 'خروجی‌ها') }}</div>
+    <button data-view="outbounds"><span class="ico">⇄</span> {{ t.get('nav.outbounds2', 'خروجی‌ها') }}</button>
+    <button data-view="links"><span class="ico">⛓</span> {{ t.get('nav.links', 'لینک‌ها و پینگ') }}</button>
+    <button data-view="subs"><span class="ico">↻</span> {{ t.get('nav.subs', 'ساب‌اسکرایب') }}</button>
+    <button data-view="cdn"><span class="ico">☁</span> {{ t.get('nav.cdn', 'CDN لبه') }}</button>
+    <button data-view="vpn"><span class="ico">⛨</span> {{ t.get('nav.vpn', 'VPN') }}</button>
+    <button data-view="routing"><span class="ico">⑃</span> {{ t.get('nav.routing', 'مسیریابی هوشمند') }}</button>
+    <div class="sec">{{ t.get('nav.core', 'هسته') }}</div>
+    <button data-view="core"><span class="ico">⚙</span> {{ t.get('nav.xray', 'هسته Xray') }}</button>
+    <button data-view="config"><span class="ico">{}</span> {{ t.get('nav.config', 'کانفیگ') }}</button>
+    <button data-view="clients"><span class="ico">▤</span> {{ t.get('nav.clients', 'کلاینت‌ها') }}</button>
+    <button data-view="limits"><span class="ico">◫</span> {{ t.get('nav.limits', 'کنترل مصرف') }}</button>
+    <div class="sec">{{ t.get('nav.system', 'سیستم') }}</div>
+    <button data-view="logs"><span class="ico">▥</span> {{ t.get('nav.logs', 'لاگ‌ها') }}</button>
+    <button data-view="users"><span class="ico">☺</span> {{ t.get('nav.users', 'کاربران') }}</button>
+    <button data-view="backup"><span class="ico">⛃</span> {{ t.get('nav.backup', 'بکاپ') }}</button>
+    <button data-view="security"><span class="ico">⛨</span> {{ t.get('nav.security', 'امنیت') }}</button>
+    <button data-view="notify"><span class="ico">✉</span> {{ t.get('nav.notify', 'اعلان‌ها') }}</button>
+    <button data-view="update"><span class="ico">⟳</span> {{ t.get('nav.update', 'به‌روزرسانی') }}</button>
   </nav>
 
   <main>
@@ -781,6 +793,151 @@
         </table>
       </div>
     </section>
+
+    <!-- ============ تاریخچه ============ -->
+    <section id="view-history" hidden>
+      <div class="card">
+        <h2>{{ t.get('history.title', 'تاریخچه ترافیک') }}</h2>
+        <div class="row" style="margin-bottom:12px">
+          <select id="histDays" onchange="loadHistory()">
+            <option value="1">{{ t.get('history.today', 'امروز') }}</option>
+            <option value="7" selected>{{ t.get('history.week', '۷ روز') }}</option>
+            <option value="30">{{ t.get('history.month', '۳۰ روز') }}</option>
+          </select>
+          <button class="ghost sm" onclick="loadHistory()">{{ t.get('btn.refresh', 'بارگذاری مجدد') }}</button>
+        </div>
+        <div id="histSummary" class="muted" style="margin-bottom:10px"></div>
+        <div id="histBars" style="display:flex;align-items:flex-end;gap:6px;height:150px;
+             background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:10px"></div>
+      </div>
+      <div class="card">
+        <h2>{{ t.get('history.events', 'رویدادها') }}</h2>
+        <table>
+          <thead><tr><th>#</th><th>{{ t.get('common.on', 'زمان') }}</th><th></th></tr></thead>
+          <tbody id="histEvents"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ مسیریابی هوشمند ============ -->
+    <section id="view-routing" hidden>
+      <div class="card">
+        <h2>{{ t.get('routing.title', 'مسیریابی هوشمند') }}</h2>
+        <label class="switchrow" style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+          <input type="checkbox" id="bypEnabled" style="width:auto">
+          <span>{{ t.get('routing.smart', 'سایت‌های ایرانی مستقیم بروند') }}</span>
+        </label>
+        <p class="muted" style="margin:0 0 6px;font-size:13px">
+          {{ t.get('routing.whitelist', 'لیست سفید (هر خط یک دامنه یا IP)') }}
+        </p>
+        <textarea id="bypList" rows="10" style="width:100%;font-family:monospace;direction:ltr"
+                  placeholder="example.com&#10;1.2.3.4"></textarea>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="saveBypass()">{{ t.get('btn.save', 'ذخیره') }}</button>
+          <button class="ghost sm" onclick="loadBypass()">{{ t.get('btn.refresh', 'بارگذاری مجدد') }}</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>{{ t.get('routing.rules', 'قواعد فعلی') }}</h2>
+        <pre id="bypRules" style="max-height:280px;overflow:auto;direction:ltr;font-size:12px"></pre>
+      </div>
+    </section>
+
+    <!-- ============ کنترل مصرف ============ -->
+    <section id="view-limits" hidden>
+      <div class="card">
+        <h2>{{ t.get('limits.title', 'کنترل مصرف کلاینت‌ها') }}</h2>
+        <div class="row" style="margin-bottom:14px;flex-wrap:wrap">
+          <input id="limIp" placeholder="{{ t.get('limits.ip', 'آدرس IP') }}" style="direction:ltr">
+          <input id="limName" placeholder="{{ t.get('limits.name', 'نام') }}">
+          <input id="limDown" type="number" placeholder="{{ t.get('limits.down', 'دانلود (Mbps)') }}" style="width:130px">
+          <input id="limUp" type="number" placeholder="{{ t.get('limits.up', 'آپلود (Mbps)') }}" style="width:130px">
+          <input id="limQuota" type="number" placeholder="{{ t.get('limits.quota', 'سهمیه (MB)') }}" style="width:130px">
+          <button class="primary" onclick="addLimit()">{{ t.get('limits.addClient', 'افزودن کلاینت') }}</button>
+        </div>
+        <table>
+          <thead><tr>
+            <th>IP</th><th>{{ t.get('limits.name', 'نام') }}</th>
+            <th>{{ t.get('limits.down', 'دانلود') }}</th><th>{{ t.get('limits.up', 'آپلود') }}</th>
+            <th>{{ t.get('limits.quota', 'سهمیه') }}</th><th>{{ t.get('limits.used', 'مصرف') }}</th>
+            <th>{{ t.get('limits.status', 'وضعیت') }}</th><th></th>
+          </tr></thead>
+          <tbody id="limitsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ بکاپ ============ -->
+    <section id="view-backup" hidden>
+      <div class="card">
+        <h2>{{ t.get('backup.title', 'بکاپ و بازگردانی') }}</h2>
+        <p class="muted" style="font-size:13px;margin:0 0 12px">{{ t.get('backup.auto', 'بکاپ خودکار روزانه فعال است') }}</p>
+        <button class="primary" onclick="makeBackup()">{{ t.get('backup.create', 'ساخت بکاپ') }}</button>
+        <table style="margin-top:16px">
+          <thead><tr><th>{{ t.get('limits.name', 'نام') }}</th><th>{{ t.get('limits.used', 'حجم') }}</th>
+            <th>{{ t.get('common.on', 'زمان') }}</th><th></th></tr></thead>
+          <tbody id="backupBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ امنیت ============ -->
+    <section id="view-security" hidden>
+      <div class="card">
+        <h2>{{ t.get('security.title', 'امنیت پنل') }}</h2>
+        <div id="secCert" class="muted" style="font-size:13px;margin-bottom:12px"></div>
+        <button class="ghost sm" onclick="genCert()">{{ t.get('security.genCert', 'ساخت گواهی') }}</button>
+      </div>
+      <div class="card">
+        <h2>{{ t.get('security.audit', 'لاگ ممیزی') }}</h2>
+        <pre id="secAudit" style="max-height:340px;overflow:auto;direction:ltr;font-size:12px"></pre>
+      </div>
+    </section>
+
+    <!-- ============ اعلان‌ها ============ -->
+    <section id="view-notify" hidden>
+      <div class="card">
+        <h2>{{ t.get('notify.title', 'اعلان‌ها') }}</h2>
+        <div class="grid2" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <label>{{ t.get('notify.token', 'توکن ربات تلگرام') }}
+            <input id="ntToken" placeholder="123456:ABC…" style="direction:ltr;width:100%">
+          </label>
+          <label>{{ t.get('notify.chat', 'Chat ID') }}
+            <input id="ntChat" placeholder="-100123456789" style="direction:ltr;width:100%">
+          </label>
+        </div>
+        <label style="display:block;margin-top:12px">{{ t.get('notify.webhook', 'آدرس وب‌هوک (اختیاری)') }}
+          <input id="ntHook" placeholder="https://…" style="direction:ltr;width:100%">
+        </label>
+        <div style="margin-top:14px">
+          <b style="font-size:13px">{{ t.get('notify.events', 'رویدادها') }}</b>
+          <div style="display:flex;gap:18px;margin-top:8px;flex-wrap:wrap">
+            <label><input type="checkbox" id="ntCore" style="width:auto"> {{ t.get('notify.coreDown', 'قطع هسته') }}</label>
+            <label><input type="checkbox" id="ntWan" style="width:auto"> {{ t.get('notify.wanDown', 'قطع WAN') }}</label>
+            <label><input type="checkbox" id="ntQuota" style="width:auto"> {{ t.get('notify.quota', 'اتمام سهمیه') }}</label>
+          </div>
+        </div>
+        <div class="row" style="margin-top:16px">
+          <button class="primary" onclick="saveNotify()">{{ t.get('btn.save', 'ذخیره') }}</button>
+          <button class="ghost sm" onclick="testNotify()">{{ t.get('notify.test', 'ارسال پیام تست') }}</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ به‌روزرسانی ============ -->
+    <section id="view-update" hidden>
+      <div class="card">
+        <h2>{{ t.get('update.title', 'به‌روزرسانی پنل') }}</h2>
+        <p style="margin:0 0 14px">{{ t.get('update.current', 'نسخه فعلی') }}:
+          <b id="updCurrent">—</b></p>
+        <div class="row">
+          <button class="primary" onclick="checkPanelUpdate()">{{ t.get('update.check', 'بررسی نسخه جدید') }}</button>
+          <button class="ghost sm" id="updApplyBtn" onclick="applyPanelUpdate()" hidden>
+            {{ t.get('update.apply', 'نصب نسخه جدید') }}</button>
+        </div>
+        <pre id="updNotes" style="margin-top:14px;white-space:pre-wrap;font-size:13px;display:none"></pre>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -795,7 +952,7 @@ let logWhich = 'xray';
 function applyTheme(t){
   document.documentElement.setAttribute('data-theme', t);
   const b = $('themeBtn');
-  if (b) b.textContent = (t === 'light') ? '☀ روشن' : '☾ تاریک';
+  if (b) b.textContent = (t === 'light') ? '☀' : '☾';
   try { localStorage.setItem('fg-theme', t); } catch(e){}
   if (typeof drawChart === 'function' && typeof lastPoints !== 'undefined'
       && lastPoints && lastPoints.length) {
@@ -826,6 +983,9 @@ document.querySelectorAll('nav button').forEach(b => {
       config: loadCfg, clients: loadClients,
       users: loadUsers, cdn: loadCdn, logs: () => loadLog(logWhich),
       network: loadNet, wifi: loadNet, vpn: () => { loadVpn(); loadWarp(); },
+      history: loadHistory, routing: loadBypass, limits: loadLimits,
+      backup: loadBackup, security: loadSecurity, notify: loadNotify,
+      update: loadPanelUpdate,
     };
     if (loaders[currentView]) loaders[currentView]();
   };
@@ -838,6 +998,209 @@ document.querySelectorAll('#logTabs button').forEach(b => {
     loadLog(logWhich);
   };
 });
+
+/* ---------------- language ---------------- */
+function switchLang(to) {
+  const cur = document.documentElement.getAttribute('lang') || 'fa';
+  const next = to || (cur === 'en' ? 'fa' : 'en');
+  api('/api/lang', {method:'POST', headers:{'Content-Type':'application/json'},
+                    body: JSON.stringify({lang: next})})
+    .then(() => location.reload());
+}
+
+/* ---------------- history ---------------- */
+function loadHistory() {
+  const days = ($('histDays') && $('histDays').value) || 7;
+  api('/api/history?days=' + days).then(r => {
+    const d = r.daily || {days: [], total_rx: 0, total_tx: 0};
+    const mb = n => (n / 1048576).toFixed(1);
+    $('histSummary').textContent =
+      '↓ ' + mb(d.total_rx) + ' MB  ·  ↑ ' + mb(d.total_tx) + ' MB';
+    const bars = $('histBars');
+    const arr = d.days || [];
+    const max = Math.max(1, ...arr.map(x => x.rx + x.tx));
+    bars.innerHTML = arr.length ? arr.map(x => {
+      const h = Math.round((x.rx + x.tx) / max * 100);
+      return `<div title="${x.day}: ↓${mb(x.rx)} ↑${mb(x.tx)} MB"
+        style="flex:1;min-width:8px;height:${Math.max(3, h)}%;border-radius:4px 4px 0 0;
+        background:linear-gradient(180deg,var(--blue),var(--green))"></div>`;
+    }).join('') : '<span class="muted">' + '{{ t.get("common.none", "موردی نیست") }}' + '</span>';
+
+    const ev = $('histEvents');
+    const items = (r.events || []);
+    ev.innerHTML = items.length ? items.map(e =>
+      `<tr><td class="muted">${esc(e.kind || '')}</td><td>${esc(e.time)}</td>
+       <td>${esc(e.msg)}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="muted">' + '{{ t.get("common.none", "موردی نیست") }}' + '</td></tr>';
+  });
+}
+
+/* ---------------- smart routing ---------------- */
+function loadBypass() {
+  api('/api/bypass').then(r => {
+    const b = (r.bypass || {});
+    $('bypEnabled').checked = b.enabled !== false;
+    $('bypList').value = [].concat(b.domains || [], b.ips || []).join('\n');
+    $('bypRules').textContent = JSON.stringify(r.rules || [], null, 2);
+  });
+}
+function saveBypass() {
+  const lines = $('bypList').value.split('\n').map(x => x.trim()).filter(Boolean);
+  const ips = lines.filter(x => /^\d{1,3}(\.\d{1,3}){3}(\/\d+)?$/.test(x));
+  const doms = lines.filter(x => ips.indexOf(x) < 0);
+  api('/api/bypass', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({enabled: $('bypEnabled').checked, domains: doms, ips: ips})})
+    .then(r => {
+      toast(r.msg || 'ok', !r.ok);
+      if (r.rules) $('bypRules').textContent = JSON.stringify(r.rules, null, 2);
+    });
+}
+
+/* ---------------- client limits ---------------- */
+function loadLimits() {
+  api('/api/limits').then(r => {
+    const tb = $('limitsBody');
+    const items = r.clients || [];
+    if (!items.length) {
+      tb.innerHTML = '<tr><td colspan="8" class="muted">' +
+        '{{ t.get("limits.empty", "هیچ کلاینتی محدود نشده") }}' + '</td></tr>';
+      return;
+    }
+    tb.innerHTML = items.map(c => `<tr>
+      <td style="direction:ltr">${esc(c.ip)}</td>
+      <td>${esc(c.name || '—')}</td>
+      <td>${c.down_mbps || '—'}</td>
+      <td>${c.up_mbps || '—'}</td>
+      <td>${c.quota_mb || '—'}</td>
+      <td>${c.used_mb} MB${c.quota_mb ? ' (' + c.percent + '%)' : ''}</td>
+      <td><span class="badge ${c.blocked ? 'off' : 'on'}">
+        ${c.blocked ? '{{ t.get("limits.blocked", "مسدود") }}' : '{{ t.get("limits.free", "آزاد") }}'}</span></td>
+      <td style="white-space:nowrap">
+        <button class="sm ghost" onclick="toggleLimit('${esc(c.ip)}', ${c.blocked ? 'false' : 'true'})">
+          ${c.blocked ? '{{ t.get("btn.enable", "فعال") }}' : '{{ t.get("btn.disable", "غیرفعال") }}'}</button>
+        <button class="sm ghost" onclick="resetLimit('${esc(c.ip)}')">↺</button>
+        <button class="sm ghost" onclick="delLimit('${esc(c.ip)}')">✕</button>
+      </td></tr>`).join('');
+  });
+}
+function addLimit() {
+  const ip = ($('limIp').value || '').trim();
+  if (!ip) return toast('IP', true);
+  api('/api/limits', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ip: ip, name: $('limName').value,
+      down_mbps: +$('limDown').value || 0, up_mbps: +$('limUp').value || 0,
+      quota_mb: +$('limQuota').value || 0})})
+    .then(r => { toast(r.msg || 'ok', !r.ok); loadLimits(); });
+}
+function toggleLimit(ip, blocked) {
+  api('/api/limits/' + ip + '/block', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({blocked: blocked})}).then(r => { toast(r.msg || 'ok', !r.ok); loadLimits(); });
+}
+function resetLimit(ip) {
+  api('/api/limits/' + ip + '/reset', {method:'POST'}).then(r => { toast(r.msg || 'ok', !r.ok); loadLimits(); });
+}
+function delLimit(ip) {
+  if (!confirm('{{ t.get("common.confirmDelete", "حذف شود؟") }}')) return;
+  api('/api/limits/' + ip, {method:'DELETE'}).then(r => { toast(r.msg || 'ok', !r.ok); loadLimits(); });
+}
+
+/* ---------------- backup ---------------- */
+function loadBackup() {
+  api('/api/backup').then(r => {
+    const tb = $('backupBody');
+    const items = r.items || [];
+    if (!items.length) {
+      tb.innerHTML = '<tr><td colspan="4" class="muted">' +
+        '{{ t.get("backup.empty", "هنوز بکاپی ساخته نشده") }}' + '</td></tr>';
+      return;
+    }
+    tb.innerHTML = items.map(b => `<tr>
+      <td style="direction:ltr">${esc(b.file)}</td>
+      <td>${(b.size / 1024).toFixed(0)} KB</td>
+      <td>${esc(b.created)}</td>
+      <td style="white-space:nowrap">
+        <a class="sm ghost" href="/api/backup/${encodeURIComponent(b.file)}/download">
+          {{ t.get("btn.download", "دانلود") }}</a>
+        <button class="sm ghost" onclick="restoreBackup('${esc(b.file)}')">
+          {{ t.get("btn.restore", "بازگردانی") }}</button>
+      </td></tr>`).join('');
+  });
+}
+function makeBackup() {
+  api('/api/backup', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({note: 'panel'})})
+    .then(r => { toast(r.msg || 'ok', !r.ok); loadBackup(); });
+}
+function restoreBackup(file) {
+  if (!confirm('{{ t.get("btn.restore", "بازگردانی") }} — ' + file + ' ?')) return;
+  api('/api/backup/restore', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({file: file})})
+    .then(r => { toast(r.msg || 'ok', !r.ok); });
+}
+
+/* ---------------- security ---------------- */
+function loadSecurity() {
+  api('/api/security').then(r => {
+    const c = r.cert || {};
+    $('secCert').textContent = c.exists
+      ? (c.info || 'HTTPS ✓')
+      : 'HTTPS — ' + '{{ t.get("common.none", "موردی نیست") }}';
+    $('secAudit').textContent = r.audit || '';
+  });
+}
+function genCert() {
+  api('/api/security/cert', {method:'POST'}).then(r => {
+    toast(r.msg || (r.ok ? 'ok' : ''), !r.ok); loadSecurity();
+  });
+}
+
+/* ---------------- notify ---------------- */
+function loadNotify() {
+  api('/api/notify').then(r => {
+    $('ntToken').value = r.token_masked || '';
+    $('ntChat').value = r.chat || '';
+    $('ntHook').value = r.webhook || '';
+    const e = r.events || {};
+    $('ntCore').checked = e.core_down !== false;
+    $('ntWan').checked = e.wan_down !== false;
+    $('ntQuota').checked = e.quota !== false;
+  });
+}
+function saveNotify() {
+  const body = {chat: $('ntChat').value, webhook: $('ntHook').value,
+    events: {core_down: $('ntCore').checked, wan_down: $('ntWan').checked,
+             quota: $('ntQuota').checked}};
+  const tok = ($('ntToken').value || '').trim();
+  if (tok && tok.indexOf('…') < 0) body.token = tok;
+  api('/api/notify', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)}).then(r => toast(r.msg || 'ok', !r.ok));
+}
+function testNotify() {
+  api('/api/notify/test', {method:'POST'}).then(r => toast(r.msg || 'ok', !r.ok));
+}
+
+/* ---------------- panel update ---------------- */
+function loadPanelUpdate() {
+  api('/api/panel/version').then(r => { if (r.current) $('updCurrent').textContent = r.current; });
+}
+function checkPanelUpdate() {
+  api('/api/panel/check').then(r => {
+    if (!r.ok) return toast(r.msg || 'error', true);
+    $('updCurrent').textContent = r.current + (r.newer ? ' → ' + r.latest : ' ✓');
+    const n = $('updNotes');
+    n.style.display = r.notes ? 'block' : 'none';
+    n.textContent = r.notes || '';
+    $('updApplyBtn').hidden = !r.newer;
+    toast(r.newer ? r.latest : 'up-to-date', false);
+  });
+}
+function applyPanelUpdate() {
+  if (!confirm('{{ t.get("update.apply", "نصب نسخه جدید") }} ?')) return;
+  $('updApplyBtn').disabled = true;
+  api('/api/panel/update', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({})})
+    .then(r => { toast(r.msg || 'ok', !r.ok); $('updApplyBtn').disabled = false; });
+}
 
 /* ---------------- helpers ---------------- */
 let _tt;
@@ -1872,7 +2235,32 @@ setInterval(refreshSystem, 5000);
 refreshStats();
 setInterval(refreshStats, 3000);
 setInterval(refreshOutboundSummary, 15000);
-setInterval(refreshTraffic, 2000);
+/* ---------------- ترافیک زنده با SSE ---------------- */
+let SSE = null, SSE_FAILS = 0;
+function startTrafficStream() {
+  if (!window.EventSource) { setInterval(refreshTraffic, 2000); return; }
+  try {
+    SSE = new EventSource('/api/stream/traffic');
+    SSE.onmessage = ev => {
+      SSE_FAILS = 0;
+      try {
+        const p = JSON.parse(ev.data);
+        if (!p.wan && !p.lan && !p.wifi) return;
+        lastPoints.push(p);
+        lastPoints = lastPoints.slice(-60);
+        if (currentView === 'dashboard') drawChart(lastPoints);
+      } catch (e) {}
+    };
+    SSE.onerror = () => {
+      SSE_FAILS++;
+      if (SSE_FAILS > 3) { try { SSE.close(); } catch (e) {} SSE = null;
+        setInterval(refreshTraffic, 3000); }
+    };
+  } catch (e) { setInterval(refreshTraffic, 2000); }
+}
+if (document.readyState === 'loading')
+  document.addEventListener('DOMContentLoaded', startTrafficStream);
+else startTrafficStream();
 setInterval(() => { if (currentView === 'logs') loadLog(logWhich); }, 4000);
 window.addEventListener('resize', () => drawChart(lastPoints));
 </script>

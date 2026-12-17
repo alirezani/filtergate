@@ -417,6 +417,64 @@ def build_outbound(p, tag="proxy"):
 
     raise ValueError(f"پروتکل پشتیبانی نمی‌شود: {proto}")
 
+# ============================================================
+#  مسیریابی هوشمند
+# ============================================================
+def load_bypass():
+    """لیست سفید دامنه‌ها/IPهایی که مستقیم می‌روند"""
+    try:
+        return json.load(open(f"{BASE}/bypass.json", encoding="utf-8"))
+    except Exception:
+        return {"domains": [], "ips": [], "enabled": True}
+
+
+def save_bypass(data):
+    _write_json(f"{BASE}/bypass.json", data)
+
+
+def _cfg_get(key, default=""):
+    try:
+        for line in open(f"{BASE}/config.env", encoding="utf-8"):
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return default
+
+
+def _routing_rules():
+    """قواعد مسیریابی: ایرانی مستقیم، بیت‌تورنت بلاک، بقیه از تونل"""
+    rules = [
+        {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
+        {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
+    ]
+
+    smart = _cfg_get("SMART_ROUTING", "1") == "1"
+    if smart:
+        rules.append({"type": "field", "domain": ["geosite:category-ir",
+                                                  "regexp:.*\\.ir$"],
+                      "outboundTag": "direct"})
+        rules.append({"type": "field", "ip": ["geoip:ir"], "outboundTag": "direct"})
+
+    bp = load_bypass()
+    if bp.get("enabled", True) and _cfg_get("BYPASS_WHITELIST", "1") == "1":
+        if bp.get("domains"):
+            rules.append({"type": "field",
+                          "domain": [d for d in bp["domains"] if d],
+                          "outboundTag": "direct"})
+        if bp.get("ips"):
+            rules.append({"type": "field",
+                          "ip": [i for i in bp["ips"] if i],
+                          "outboundTag": "direct"})
+    return rules
+
+
+def build_bypass_preview():
+    """پیش‌نمایش قواعد مسیریابی برای نمایش در پنل"""
+    return {"rules": _routing_rules(), "bypass": load_bypass()}
+
+
 def build_xray_config(p, socks_port=1080, http_port=1081):
     """کانفیگ کامل Xray: SOCKS+HTTP inbound روی لوکال، خروجی از لینک انتخابی"""
     return {
@@ -434,13 +492,7 @@ def build_xray_config(p, socks_port=1080, http_port=1081):
             {"tag": "direct", "protocol": "freedom"},
             {"tag": "block", "protocol": "blackhole"},
         ],
-        "routing": {
-            "domainStrategy": "AsIs",
-            "rules": [
-                {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
-                {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
-            ],
-        },
+        "routing": _routing_rules(),
         "policy": {"levels": {"0": {"handshake": 4, "connIdle": 300}}},
     }
 
@@ -799,6 +851,93 @@ def psiphon_status():
         "socks_up": socks_alive(cfg.get("LocalSocksProxyPort", 1080)),
     }
 
+
+
+# ============================================================
+#  زنجیره پشتیبان (fallback chain)
+# ============================================================
+FALLBACK_STATE = f"{BASE}/fallback_state.json"
+
+
+def _load_fallback_state():
+    try:
+        return json.load(open(FALLBACK_STATE, encoding="utf-8"))
+    except Exception:
+        return {"current": None, "fails": 0, "since": 0}
+
+
+def _save_fallback_state(d):
+    _write_json(FALLBACK_STATE, d)
+
+
+def health_check(link, timeout=4.0):
+    """تست سالم بودن یک خروجی با اتصال TCP به میزبان:پورت"""
+    import socket
+    host, port = link.get("host"), int(link.get("port") or 443)
+    if not host:
+        return False
+    try:
+        t0 = time.time()
+        s = socket.create_connection((host, port), timeout)
+        s.close()
+        return (time.time() - t0) * 1000
+    except Exception:
+        return False
+
+
+def fallback_tick():
+    """یک دور بررسی: اگر خروجی فعال مرد، به سالم بعدی سوییچ کن"""
+    if _cfg_get("FALLBACK_ENABLED", "1") != "1":
+        return {"ok": True, "action": "disabled"}
+
+    fails_needed = int(_cfg_get("FALLBACK_FAILS", "3") or 3)
+    items = load_links()
+    if not items:
+        return {"ok": False, "action": "no_links"}
+
+    act = active_outbound() or {}
+    cur_id = act.get("id")
+    st = _load_fallback_state()
+
+    cur = next((i for i in items if i.get("id") == cur_id), None)
+    if cur and health_check(cur):
+        if st.get("fails"):
+            st["fails"] = 0
+            _save_fallback_state(st)
+        return {"ok": True, "action": "healthy", "id": cur_id}
+
+    # ناموفق
+    if st.get("current") == cur_id:
+        st["fails"] = int(st.get("fails", 0)) + 1
+    else:
+        st["current"] = cur_id
+        st["fails"] = 1
+    _save_fallback_state(st)
+
+    if st["fails"] < fails_needed:
+        return {"ok": False, "action": "waiting", "fails": st["fails"]}
+
+    # سوییچ به اولین خروجی سالم دیگر
+    for cand in sorted(items, key=lambda x: x.get("ping_ms") or 99999):
+        if cand.get("id") == cur_id:
+            continue
+        if health_check(cand):
+            r = apply_link(cand["id"])
+            _save_fallback_state({"current": cand["id"], "fails": 0,
+                                  "since": int(time.time())})
+            _log_event(f"fallback: switched {cur_id} -> {cand['id']}")
+            return {"ok": True, "action": "switched", "to": cand.get("name"),
+                    "apply": r}
+
+    return {"ok": False, "action": "all_down"}
+
+
+def _log_event(msg):
+    try:
+        with open(f"{BASE}/logs/events.log", "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
 
 # ============================================================
 #  WARP (Cloudflare) — خروجی wireguard

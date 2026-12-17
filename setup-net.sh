@@ -64,12 +64,39 @@ iptables -t nat -A PREROUTING -i "$LAN_IF" -p udp --dport 53 \
 iptables -t nat -A PREROUTING -i "$LAN_IF" -p tcp --dport 53 \
         -j DNAT --to-destination "$LAN_IP":53
 
+# --- استثناها: مقصدهای خصوصی و خود سرور از REDIRECT بیرون بمانند ---
+for net in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+    iptables -t nat -A PREROUTING -i "$LAN_IF" -d "$net" -j RETURN
+done
+iptables -t nat -A PREROUTING -i "$LAN_IF" -d "$LAN_IP" -j RETURN
+
 # --- هر TCP از LAN → redsocks → SOCKS5 هسته ---
 iptables -t nat -A PREROUTING -i "$LAN_IF" -p tcp \
         -j REDIRECT --to-ports "$REDSOCKS_PORT"
 
 iptables -t mangle -A FG_PREROUTING -i "$LAN_IF" -j MARK --set-mark 0x2
 iptables -t mangle -A PREROUTING -i "$LAN_IF" -j FG_PREROUTING
+
+# ============================================================
+#  UDP → tun2socks (بازی، تماس صوتی، QUIC)
+# ============================================================
+if [[ "${UDP_RELAY:-0}" == "1" ]] && [[ -x "${TUN2SOCKS_BIN:-/usr/local/bin/tun2socks}" ]]; then
+    # جدول مسیریابی مخصوص UDP
+    ip rule list | grep -q "fwmark 0x1 lookup 100" || \
+        ip rule add fwmark 0x1 lookup 100 2>/dev/null || true
+    ip route replace default dev "$TUN_NAME" table 100 2>/dev/null || true
+
+    # UDP کلاینت‌ها (به جز DNS که به dnsmasq می‌رود) → tun2socks
+    iptables -t mangle -A PREROUTING -i "$LAN_IF" -p udp --dport 53 -j RETURN
+    for net in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+        iptables -t mangle -A PREROUTING -i "$LAN_IF" -d "$net" -j RETURN
+    done
+    iptables -t mangle -A PREROUTING -i "$LAN_IF" -p udp -j TPROXY \
+            --on-port "$SOCKS_PORT" --tproxy-mark 0x1/0x1
+    log "UDP relay (tun2socks) فعال شد"
+else
+    log "UDP relay خاموش است — فقط TCP از تونل می‌رود"
+fi
 
 log "PREROUTING تنظیم شد"
 
