@@ -676,15 +676,29 @@ def vpn_delete(prof_id):
     if not prof:
         return {"ok": False, "msg": "پروفایل پیدا نشد"}
     vpn_down(prof_id)
+    # فایل‌های پروفایل فقط داخل /opt/filtergate/vpn/ حذف می‌شوند
+    # (جلوگیری از حذف فایل دلخواه اگر مسیر در vpn.json دستکاری شده باشد)
+    removed = []
     for key in ("file", "auth"):
-        p = prof.get(key)
-        if p and os.path.exists(p):
+        fp = prof.get(key)
+        if not fp:
+            continue
+        try:
+            real = os.path.realpath(fp)
+        except Exception:
+            continue
+        if not real.startswith(os.path.realpath(VPNDIR) + os.sep):
+            log(f"delete: مسیر بیرون از VPNDIR رد شد: {real}")
+            continue
+        if os.path.exists(real):
             try:
-                os.remove(p)
-            except Exception:
-                pass
+                os.remove(real)
+                removed.append(os.path.basename(real))
+            except Exception as ex:
+                log(f"delete: حذف {real} ناموفق: {ex}")
     save_profiles([p for p in items if p["id"] != prof_id])
-    return {"ok": True, "msg": "پروفایل حذف شد"}
+    return {"ok": True, "msg": "پروفایل حذف شد" +
+                               (f" ({len(removed)} فایل)" if removed else "")}
 
 
 def vpn_status():

@@ -3,7 +3,7 @@
 FilterGate — کنترل مصرف هر کلاینت
 محدودیت سرعت با tc htb، سهمیه حجم با شمارش بایت‌های conntrack/iptables
 """
-import os, json, time, subprocess, re
+import os, json, time, subprocess, re, ipaddress
 
 BASE = "/opt/filtergate"
 LIMITS = f"{BASE}/client_limits.json"
@@ -215,6 +215,11 @@ def add_client(ip, name="", down_mbps=0, up_mbps=0, quota_mb=0):
 
 
 def remove_client(ip):
+    # اعتبارسنجی IP تا نام زنجیره iptables دستکاری‌پذیر نباشد
+    try:
+        ipaddress.ip_address(ip)
+    except Exception:
+        return {"ok": False, "msg": "آدرس IP نامعتبر"}
     d = load_limits()
     if ip in d:
         set_blocked(ip, False)

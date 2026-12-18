@@ -670,8 +670,11 @@ def api_links():
 @login_required
 @core_required
 def api_link_delete(link_id):
-    xm.delete_link(link_id)
-    return jsonify(ok=True)
+    r = xm.delete_link(link_id)
+    if r.get("ok") and r.get("was_active"):
+        # خروجی فعال حذف شد؛ هسته باید با کانفیگ خالی دوباره بالا بیاید
+        sudo_run("restart_core", timeout=45)
+    return jsonify(r)
 
 @app.route("/api/links/<link_id>/activate", methods=["POST"])
 @login_required
@@ -757,9 +760,20 @@ def api_sub_refresh(sid):
 def api_sub_delete(sid):
     subs = [s for s in xm.load_subs() if s.get("id") != sid]
     xm.save_subs(subs)
-    items = [i for i in xm.load_links() if i.get("source") != f"sub:{sid}"]
-    xm.save_links(items)
-    return jsonify(ok=True)
+    items = xm.load_links()
+    doomed = [i for i in items if i.get("source") == f"sub:{sid}"]
+    rest = [i for i in items if i.get("source") != f"sub:{sid}"]
+    xm.save_links(rest)
+    # اگر خروجی فعال از همین ساب‌اسکرایب بود، خالی شود تا Xray خطا ندهد
+    act = xm.active_outbound() or {}
+    if any(str(i.get("id")) == str(act.get("id")) for i in doomed):
+        try:
+            xm._write_json(xm.ACTIVE, {})
+        except Exception:
+            pass
+        sudo_run("restart_core", timeout=45)
+        return jsonify(ok=True, msg="ساب‌اسکرایب و لینک‌هایش حذف شد؛ خروجی فعال خالی شد")
+    return jsonify(ok=True, msg="ساب‌اسکرایب و لینک‌هایش حذف شد")
 
 # ============================================================
 #  API: تست اتصال و CDN
@@ -1375,7 +1389,8 @@ def api_clients():
         return jsonify(ok=True)
     if os.path.exists(path):
         os.remove(path)
-    return jsonify(ok=True)
+        return jsonify(ok=True, msg="کلاینت حذف شد")
+    return jsonify(ok=False, msg="این کلاینت در لیست نبود")
 
 # ============================================================
 #  API: لاگ‌ها

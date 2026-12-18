@@ -244,7 +244,8 @@ iptables -P FORWARD DROP
 #   توسط ورودی dokodemo-door در خود Xray انجام می‌شود)
 # ============================================================
 mkdir -p /etc/dnsmasq.d
-rm -f /etc/dnsmasq.d/filtergate-stub.conf
+# فقط همان فایل مشخص خودمان پاک می‌شود (قاعده دوباره‌نویسی dnsmasq)
+[[ -f /etc/dnsmasq.d/filtergate-stub.conf ]] && rm -f -- /etc/dnsmasq.d/filtergate-stub.conf
 
 for f in "$LOGDIR/dnsmasq.log" "$LOGDIR/redsocks.log"; do
     touch "$f"

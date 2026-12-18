@@ -109,7 +109,8 @@ def restore(name):
     # بکاپ ایمنی از وضعیت فعلی
     safety = create("auto-before-restore")
 
-    tmp = f"/tmp/fgrs-{int(time.time())}"
+    # پوشه موقت داخل BASE ساخته می‌شود (روی سیستم‌های بدون /tmp قابل نوشتن)
+    tmp = os.path.join(BASE, f".restore-{int(time.time())}")
     os.makedirs(tmp, exist_ok=True)
     try:
         if name.endswith(".zip"):

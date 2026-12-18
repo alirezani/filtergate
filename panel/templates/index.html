@@ -1449,6 +1449,7 @@ function toast(msg, err) {
 }
 const api = (u, o) => fetch(u, o).then(r => r.json()).catch(e => ({ok:false, msg:String(e)}));
 let DHCPS = null, DDNS = null, DDNSPROV = [];
+let LINKS = [], SUBS = [];
 const fmtMB = n => (n/1048576).toFixed(2) + ' MB/s';
 function esc(v) {
   var s = String(v == null ? '' : v);
@@ -2265,6 +2266,7 @@ function linkQuery(){
 async function loadLinks() {
   const items = await api('/api/links' + linkQuery());
   if (items.error) return;
+  LINKS = items;
   const filtered = !!(linkQuery());
   $('linkCount').textContent = `(${items.length}${filtered ? ' نتیجه فیلتر' : ''})`;
   $('linksBody').innerHTML = items.length ? items.map(i => `
@@ -2304,7 +2306,14 @@ async function activateLink(id) {
   loadLinks(); refreshSystem(); refreshOutboundSummary();
 }
 async function delLink(id) {
-  await api(`/api/links/${id}`, {method:'DELETE'});
+  const item = (LINKS || []).find(x => String(x.id) === String(id)) || {};
+  const isActive = !!item.active;
+  const q = isActive
+    ? `لینک «${item.name || id}» خروجی فعال است. با حذف، خروجی خالی می‌شود و کلاینت‌ها تا انتخاب لینک دیگر اینترنت ندارند. حذف شود؟`
+    : `لینک «${item.name || id}» حذف شود؟`;
+  if (!confirm(q)) return;
+  const r = await api(`/api/links/${id}`, {method:'DELETE'});
+  toast(r.msg || (r.ok ? 'حذف شد' : 'خطا'), !r.ok);
   loadLinks(); refreshOutboundSummary();
 }
 
@@ -2393,6 +2402,7 @@ async function testTunnel() {
 /* ---------------- subs ---------------- */
 async function loadSubs() {
   const subs = await api('/api/subs');
+  SUBS = subs || [];
   $('subsBody').innerHTML = (subs && subs.length) ? subs.map(s => `
     <tr>
       <td>${esc(s.name)}</td>
@@ -2425,8 +2435,11 @@ async function refreshSub(id) {
   loadSubs(); refreshOutboundSummary();
 }
 async function delSub(id) {
-  await api(`/api/subs/${id}`, {method:'DELETE'});
-  loadSubs(); refreshOutboundSummary();
+  const sub = (SUBS || []).find(x => String(x.id) === String(id)) || {};
+  if (!confirm(`ساب‌اسکرایب «${sub.name || id}» و همهٔ لینک‌هایش حذف شود؟`)) return;
+  const r = await api(`/api/subs/${id}`, {method:'DELETE'});
+  toast(r.msg || (r.ok ? 'حذف شد' : 'خطا'), !r.ok);
+  loadSubs(); loadLinks(); refreshOutboundSummary();
 }
 
 /* ---------------- cdn ---------------- */

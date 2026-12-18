@@ -291,8 +291,25 @@ def add_links(parsed_list, source="manual"):
     return added
 
 def delete_link(link_id):
-    items = [i for i in load_links() if i.get("id") != link_id]
-    save_links(items)
+    """حذف یک لینک. اگر همین لینک خروجی فعال باشد، اول باید قطع شود،
+    وگرنه xray.json به یک outbound ناموجود اشاره می‌کند و هسته بالا نمی‌آید."""
+    items = load_links()
+    target = next((i for i in items if i.get("id") == link_id), None)
+    if not target:
+        return {"ok": False, "msg": "لینک پیدا نشد"}
+    act = active_outbound() or {}
+    was_active = str(act.get("id") or "") == str(link_id)
+    rest = [i for i in items if i.get("id") != link_id]
+    save_links(rest)
+    if was_active:
+        # خروجی فعال پاک شود تا Xray با کانفیگ نامعتبر شروع نشود
+        try:
+            _write_json(ACTIVE, {})
+        except Exception:
+            pass
+        return {"ok": True, "was_active": True,
+                "msg": "لینک حذف شد و خروجی فعال خالی شد — لینک دیگری را فعال کنید"}
+    return {"ok": True, "was_active": False, "msg": "لینک حذف شد"}
 
 # ============================================================
 #  ساب‌اسکرایب
