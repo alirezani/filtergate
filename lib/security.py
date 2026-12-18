@@ -122,16 +122,20 @@ def ensure_cert():
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or "openssl ناموفق")[-200:]}
-    # کلید خصوصی باید برای کاربر پنل خواندنی باشد
-    try:
-        import subprocess as _sp
-        _sp.run(["sudo", "-n", "chown", "fgpanel:fgpanel", cert, key],
-                capture_output=True, timeout=20)
-        _sp.run(["sudo", "-n", "chmod", "600", key], capture_output=True, timeout=20)
-    except Exception:
-        pass
+    # openssl با sudo اجرا شد، پس فایل‌ها مال root هستند.
+    # sudoers فقط همین دو دستور مشخص را مجاز می‌کند (بدون * ، چون
+    # /bin/chown fgpanel:fgpanel * خطای نگارشی sudoers می‌دهد).
+    import subprocess as _sp
+    chown = _sp.run(["sudo", "-n", "chown", "fgpanel:fgpanel", cert, key],
+                    capture_output=True, text=True, timeout=20)
+    _sp.run(["sudo", "-n", "chmod", "600", key], capture_output=True, timeout=20)
+    if chown.returncode != 0:
+        return {"ok": False,
+                "msg": "گواهی ساخته شد ولی مالکیت فایل‌ها تغییر نکرد: " +
+                       (chown.stderr or "").strip()[-160:]}
     try:
         os.chmod(key, 0o600)
+        os.chmod(cert, 0o644)
     except Exception:
         pass
     return {"ok": True, "cert": cert, "key": key, "created": True}

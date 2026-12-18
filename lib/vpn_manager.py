@@ -232,10 +232,29 @@ def wireguard_add(name, conf_text):
 
 
 def wireguard_up(prof):
-    iface = prof.get("iface") or "wg9"
+    # sudoers فقط /etc/wireguard/filtergate.conf را مجاز می‌کند، پس نام
+    # اینترفیس همیشه filtergate است (wg-quick نام فایل را از نام اینترفیس می‌سازد).
+    iface = "filtergate"
     # کپی به /etc/wireguard و بالا آوردن
     target = f"/etc/wireguard/{iface}.conf"
-    r0 = run(["sudo", "-n", "cp", prof["file"], target], timeout=20)
+    # sudoers فقط کپی از مسیر .tmp-wg.conf را مجاز می‌کند
+    tmp = f"{BASE}/.tmp-wg.conf"
+    try:
+        with open(prof["file"], encoding="utf-8") as f:
+            conf = f.read()
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(conf)
+    except Exception as ex:
+        return {"ok": False, "msg": f"خواندن کانفیگ WireGuard ناموفق: {ex}"}
+    r0 = run(["sudo", "-n", "cp", tmp, "/etc/wireguard/filtergate.conf"], timeout=20)
+    try:
+        os.unlink(tmp)
+    except Exception:
+        pass
+    if r0.returncode != 0:
+        return {"ok": False, "msg": "کپی کانفیگ WireGuard ناموفق: " +
+                                    (r0.stderr or "").strip()[-200:]}
+    prof["iface"] = iface
     r = run(["sudo", "-n", "wg-quick", "up", iface], timeout=60)
     log(f"wireguard up {iface} rc={r.returncode}")
     if r.returncode != 0:
@@ -635,7 +654,7 @@ def vpn_down(prof_id):
         run(["sudo", "-n", "pkill", "-f", f"fgovpn-{pid}"], timeout=15)
         return {"ok": True, "msg": "OpenVPN قطع شد"}
     if t == "wireguard":
-        run(["sudo", "-n", "wg-quick", "down", prof.get("iface", "wg9")], timeout=40)
+        run(["sudo", "-n", "wg-quick", "down", prof.get("iface") or "filtergate"], timeout=40)
         return {"ok": True, "msg": "WireGuard قطع شد"}
     if t == "l2tp":
         pid = prof["id"]

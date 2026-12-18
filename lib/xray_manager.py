@@ -463,6 +463,19 @@ def assets_ready():
 GEODATA_BASE = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download"
 
 
+def _http_get_mirrors(urls, timeout=60):
+    """اولین دانلود موفق از چند آدرس (برای وقتی گیت‌هاب در دسترس نیست)"""
+    last = None
+    for u in urls:
+        try:
+            blob = _http_get(u, timeout=timeout)
+            if blob and len(blob) > 1024:
+                return blob
+        except Exception as ex:
+            last = ex
+    raise last or RuntimeError("هیچ آدرسی پاسخ نداد")
+
+
 def ensure_geodata(force=False):
     """دانلود geoip.dat و geosite.dat به پوشه BASE اگر موجود نباشند.
     مسیر فایل‌ها را با متغیر محیطی XRAY_LOCATION_ASSET به Xray می‌دهیم."""
@@ -470,26 +483,35 @@ def ensure_geodata(force=False):
     result = {"ok": True, "downloaded": [], "msg": ""}
     for name in ("geoip.dat", "geosite.dat"):
         dst = f"{BASE}/{name}"
-        if os.path.exists(dst) and os.path.getsize(dst) > 1024 and not force:
-            continue
-        ok = False
-        for url in (f"{GEODATA_BASE}/{name}",
-                    f"https://raw.githubusercontent.com/v2fly/geoip/release/{name}"
-                    if name == "geoip.dat" else
-                    f"https://raw.githubusercontent.com/v2fly/domain-list-community/release/{name}"):
-            try:
-                blob = _http_get(url, timeout=180)
-                if len(blob) < 1024:
-                    continue
-                tmp = dst + ".part"
-                with open(tmp, "wb") as f:
-                    f.write(blob)
-                os.replace(tmp, dst)
-                ok = True
-                result["downloaded"].append(name)
-                break
-            except Exception:
+        if os.path.exists(dst) and os.path.getsize(dst) > 1024:
+            # اگر فایل سالم است دوباره دانلود نکن (force فقط دانلود مجدد
+            # اجباری است، ولی حجم معقول داشتن کافی است)
+            if not force:
                 continue
+            if os.path.getsize(dst) > 1024 * 1024:
+                continue
+        ok = False
+        # چند منبع جایگزین: اگر گیت‌هاب در دسترس نباشد، آینه‌های دیگر امتحان می‌شوند
+        if name == "geoip.dat":
+            urls = [f"{GEODATA_BASE}/{name}",
+                    "https://raw.githubusercontent.com/v2fly/geoip/release/geoip.dat",
+                    "https://cdn.jsdelivr.net/gh/v2fly/geoip@release/geoip.dat",
+                    "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"]
+        else:
+            urls = [f"{GEODATA_BASE}/{name}",
+                    "https://raw.githubusercontent.com/v2fly/domain-list-community/release/dlc.dat",
+                    "https://cdn.jsdelivr.net/gh/v2fly/domain-list-community@release/dlc.dat",
+                    "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"]
+        try:
+            blob = _http_get_mirrors(urls, timeout=60)
+            tmp = dst + ".part"
+            with open(tmp, "wb") as f:
+                f.write(blob)
+            os.replace(tmp, dst)
+            ok = True
+            result["downloaded"].append(name)
+        except Exception as ex:
+            result.setdefault("errors", []).append(f"{name}: {ex}")
         if not ok:
             result["ok"] = False
             result["msg"] += f"{name} دانلود نشد. "

@@ -213,24 +213,49 @@ fi
 # ---------- geoip.dat / geosite.dat ----------
 # قواعد geoip:/geosite: بدون این فایل‌ها باعث خطای fatal در Xray می‌شوند
 step "دریافت geoip.dat / geosite.dat"
-GEO_MSG=$("$DEST/venv/bin/python" -c "
+# ۳ تلاش با مهلت مشخص — قبلاً بدون مهلت می‌توانست بی‌نهایت منتظر بماند
+# و نصب «گیر» کند (فایل‌ها از GitHub Releases دانلود می‌شوند).
+GEO_MSG=""
+for attempt in 1 2 3; do
+    GEO_MSG=$(timeout 180 "$DEST/venv/bin/python" -c "
 import sys; sys.path.insert(0,'$DEST/lib')
 import xray_manager as xm
 r = xm.ensure_geodata(force=True)
 print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or 'geoip/geosite آماده است'))
 " 2>&1 | tail -1)
+    rc=$?
+    if [[ $rc -eq 124 ]]; then
+        warn "دریافت geoip/geosite زمان‌بر شد (تلاش $attempt از ۳) — دوباره تلاش می‌شود"
+        continue
+    fi
+    [[ -n "$GEO_MSG" ]] && break
+done
 chmod 644 "$DEST"/geoip.dat "$DEST"/geosite.dat 2>/dev/null || true
-ok "$GEO_MSG"
+if [[ -f "$DEST/geoip.dat" && -f "$DEST/geosite.dat" ]]; then
+    ok "$GEO_MSG"
+else
+    # بدون geoip/geosite هم Xray با دامنهStrategy AsIs کار می‌کند؛
+    # نصب نباید متوقف شود، فقط قواعد geoip: غیرفعال می‌شوند.
+    warn "geoip.dat/geosite.dat دریافت نشد — قواعد geoip:/geosite: غیرفعال می‌شوند"
+    sed -i 's/^SMART_ROUTING=.*/SMART_ROUTING=0/' "$DEST/config.env" 2>/dev/null || true
+fi
 
 # ---------- psiphon-tunnel-core ----------
 step "نصب هسته سایفون (psiphon-tunnel-core)"
-PSI_MSG=$("$DEST/venv/bin/python" -c "
+# با مهلت مشخص تا نصب گیر نکند (دانلود از گیت‌هاب)
+PSI_MSG=$(timeout 300 "$DEST/venv/bin/python" -c "
 import sys; sys.path.insert(0,'$DEST/lib')
 import xray_manager as xm
 r = xm.install_psiphon()
 print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or ''))
 " 2>&1 | tail -1)
-ok "$PSI_MSG"
+if [[ $? -eq 124 ]]; then
+    warn "دانلود سایفون زمان‌بر شد — بعداً از پنل نصب کنید"
+elif [[ -x /usr/local/bin/psiphon-tunnel-core ]]; then
+    ok "$PSI_MSG"
+else
+    warn "${PSI_MSG:-سایفون نصب نشد — از پنل دوباره تلاش کنید}"
+fi
 
 # ---------- sudoers ----------
 step "پیکربندی sudoers محدود"
@@ -277,7 +302,9 @@ fgpanel ALL=(root) NOPASSWD: /bin/pkill -f sstpc
 fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f sstpc
 fgpanel ALL=(root) NOPASSWD: /bin/pkill -f openconnect
 fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f openconnect
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/vpn/* /etc/wireguard/*
+# فایل کانفیگ WireGuard در پوشه خودمان نوشته و با sudo کپی می‌شود
+# (الگوی .../vpn/* /etc/wireguard/* در sudoers معتبر نیست و رد می‌شد)
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-wg.conf /etc/wireguard/filtergate.conf
 fgpanel ALL=(root) NOPASSWD: /bin/mkdir -p /etc/wireguard
 fgpanel ALL=(root) NOPASSWD: /sbin/ip addr *
 fgpanel ALL=(root) NOPASSWD: /sbin/ip route *
@@ -299,9 +326,14 @@ fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-panel
 fgpanel ALL=(root) NOPASSWD: /opt/filtergate/venv/bin/python /opt/filtergate/lib/backup.py *
 # --- گواهی HTTPS ---
 fgpanel ALL=(root) NOPASSWD: /usr/bin/openssl *
-fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel:fgpanel *
-fgpanel ALL=(root) NOPASSWD: /bin/chmod 600 *
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-* *
+# sudoers با '*' در انتهای دستور، فقط وقتی درست است که پیش از آن یک
+# آرگومان کامل آمده باشد؛ /bin/chown fgpanel:fgpanel * خطای نگارشی می‌دهد
+# (visudo: syntax error). اینجا فقط مسیرهای مشخص مجاز می‌شوند.
+fgpanel ALL=(root) NOPASSWD: /bin/chown -R fgpanel\:fgpanel /opt/filtergate/ssl
+fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/ssl/panel.crt /opt/filtergate/ssl/panel.key
+fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/panel_auth.json
+fgpanel ALL=(root) NOPASSWD: /bin/chmod 600 /opt/filtergate/ssl/panel.key
+fgpanel ALL=(root) NOPASSWD: /bin/chmod 644 /opt/filtergate/ssl/panel.crt
 # --- نوشتن فایل‌های سیستمی از پنل (فقط مسیرهای مشخص) ---
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.conf /etc/hostapd/filtergate.conf
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.default /etc/default/hostapd
@@ -321,8 +353,22 @@ fgpanel ALL=(root) NOPASSWD: /usr/bin/install -m 755 /opt/filtergate/.tmp-psipho
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
 EOF
 chmod 440 /etc/sudoers.d/filtergate
-visudo -c -f /etc/sudoers.d/filtergate >/dev/null || { err "sudoers نامعتبر"; exit 1; }
+if ! VIS=$(visudo -c -f /etc/sudoers.d/filtergate 2>&1); then
+    # هرگز با sudoers خراب ادامه نده: پنل نمی‌تواند کارهای روت بکند و
+    # خطای visudo هم در خروجی نصب گم می‌شود.
+    err "sudoers نامعتبر — نصب متوقف شد"
+    echo "$VIS" | sed 's/^/    /' >&2
+    echo "    فایل: /etc/sudoers.d/filtergate" >&2
+    exit 1
+fi
 ok "sudoers نوشته شد"
+# مسیر واقعی دستورها را چک کن (در بعضی توزیع‌ها /usr/bin/chown است)
+for b in chown chmod cp systemctl iptables tc openssl; do
+    p=$(command -v "$b" 2>/dev/null || true)
+    if [[ -n "$p" && "$p" != "/bin/$b" && "$p" != "/usr/bin/$b" && "$p" != "/sbin/$b" && "$p" != "/usr/sbin/$b" ]]; then
+        warn "$b در مسیر غیرمعمول است: $p"
+    fi
+done
 
 # ---------- systemd ----------
 step "نصب سرویس‌های systemd"
