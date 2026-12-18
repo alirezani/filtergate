@@ -43,16 +43,21 @@ PRIV_NETS="127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16"
 
 # ---------- بررسی وجود کارت‌ها ----------
 # (اگر کارت وجود نداشته باشد پیام روشن می‌دهیم؛ xray.service با «-» ادامه می‌دهد)
+MISSING_IF=0
 for ifc in "$WAN_IF" "$LAN_IF"; do
     if ! ip link show "$ifc" >/dev/null 2>&1; then
-        log "خطا: کارت شبکه «$ifc» وجود ندارد. نام‌ها را با  ip -br link  ببینید و"
-        log "      WAN_IF / LAN_IF را در $CFG درست کنید (یا detect-net.sh --apply)."
-        exit 1
+        log "هشدار: کارت شبکه «$ifc» وجود ندارد — با  ip -br link  ببینید و"
+        log "        WAN_IF / LAN_IF را در $CFG درست کنید (یا detect-net.sh --apply)."
+        MISSING_IF=1
     fi
 done
 if [[ "$WAN_IF" == "$LAN_IF" ]]; then
-    log "خطا: WAN_IF و LAN_IF نباید یکی باشند ($WAN_IF)"
-    exit 1
+    log "هشدار: WAN_IF و LAN_IF یکی است ($WAN_IF) — قواعد ممکن است درست کار نکنند."
+    MISSING_IF=1
+fi
+if (( MISSING_IF )); then
+    log "قواعد ساخته نشد؛ بعد از اصلاح config.env دوباره اجرا کنید."
+    exit 0
 fi
 
 UDP_ACTIVE=0
@@ -92,6 +97,9 @@ ip route flush table 200 2>/dev/null || true
 
 # ============================================================
 #  کارت‌ها و sysctl
+#  توجه: هیچ‌جای این اسکریپت کارت را down/up یا سیستم را ری‌بوت نمی‌کند.
+#  اگر کارتی وجود نداشته باشد، فقط پیام می‌دهیم و ادامه می‌دهیم (در
+#  ExecStartPre سرویس Xray، خطای این اسکریپت نباید هسته را بخواباند).
 # ============================================================
 ip link set "$WAN_IF" up 2>/dev/null || true
 ip link set "$LAN_IF" up 2>/dev/null || true
