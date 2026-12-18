@@ -285,6 +285,8 @@
     <button data-view="links"><span class="ico">⛓</span><span class="lbl">{{ t.get('nav.links', 'لینک‌ها و پینگ') }}</span></button>
     <button data-view="subs"><span class="ico">↻</span><span class="lbl">{{ t.get('nav.subs', 'ساب‌اسکرایب') }}</span></button>
     <button data-view="cdn"><span class="ico">☁</span><span class="lbl">{{ t.get('nav.cdn', 'CDN لبه') }}</span></button>
+    <button data-view="cfscan"><span class="ico">◎</span><span class="lbl">{{ t.get('nav.cfscan', 'اسکن IP کلودفلر') }}</span></button>
+    <button data-view="ddns"><span class="ico">⌘</span><span class="lbl">{{ t.get('nav.ddns', 'DDNS') }}</span></button>
     <button data-view="vpn"><span class="ico">⛨</span><span class="lbl">{{ t.get('nav.vpn', 'VPN') }}</span></button>
     <button data-view="routing"><span class="ico">⑃</span><span class="lbl">{{ t.get('nav.routing', 'مسیریابی هوشمند') }}</span></button>
     <div class="sec">{{ t.get('nav.core', 'هسته') }}</div>
@@ -356,6 +358,43 @@
         </div>
       </div>
 
+      <div class="grid2">
+        <div class="card">
+          <h2>{{ t.get('dash.lastv2ray', 'آخرین خروجی V2Ray') }} <span class="muted" id="egV2Name"></span></h2>
+          <div class="row" style="gap:14px;margin-bottom:8px">
+            <span class="badge" id="egV2State">…</span>
+            <span class="muted" id="egV2Meta"></span>
+          </div>
+          <canvas id="egV2Chart" height="150"></canvas>
+          <div class="muted" style="font-size:12px;margin-top:6px">
+            پینگ HTTP (ms) — هر ۵ دقیقه یک نمونه
+          </div>
+        </div>
+        <div class="card">
+          <h2>{{ t.get('dash.lastvpn', 'آخرین خروجی VPN') }} <span class="muted" id="egVpnName"></span></h2>
+          <div class="row" style="gap:14px;margin-bottom:8px">
+            <span class="badge" id="egVpnState">…</span>
+            <span class="muted" id="egVpnMeta"></span>
+          </div>
+          <canvas id="egVpnChart" height="150"></canvas>
+          <div class="muted" style="font-size:12px;margin-top:6px">
+            پینگ HTTP (ms) — هر ۵ دقیقه یک نمونه
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>{{ t.get('dash.power', 'مدیریت سرور') }}</h2>
+        <div class="row" style="gap:10px;flex-wrap:wrap">
+          <button class="ghost" onclick="egSample()">نمونه‌گیری الان</button>
+          <span style="flex:1"></span>
+          <button class="danger" onclick="powerAct('reboot')">{{ t.get('dash.reboot', 'ری‌استارت سرور') }}</button>
+          <button class="danger" onclick="powerAct('shutdown')">{{ t.get('dash.shutdown', 'خاموش کردن سرور') }}</button>
+          <button class="ghost" onclick="powerCancel()">لغو زمان‌بندی</button>
+        </div>
+        <p class="muted" id="powerMsg" style="margin-top:10px"></p>
+      </div>
+
       <div class="card">
         <h2>پینگ آزاد</h2>
         <div class="row" style="margin-bottom:10px">
@@ -407,12 +446,74 @@
           نقش هر کارت را مشخص کنید، IP و DNS را دستی یا اتوماتیک تنظیم کنید،
           و برای مسیریابی بهتر نام نمایشی بگذارید.
         </p>
-        <div class="row" style="margin-bottom:14px">
+        <div class="row" style="margin-bottom:14px;flex-wrap:wrap">
           <button class="primary" onclick="loadNet()">بازخوانی کارت‌ها</button>
+          <button onclick="detectNet()">تشخیص خودکار کارت‌ها</button>
           <button onclick="applyNat()">اعمال قواعد NAT</button>
           <span class="muted" id="netMsg"></span>
         </div>
+        <div class="upd-box" id="ifChangeBox" hidden></div>
         <div class="if-list" id="ifList"></div>
+      </div>
+
+      <div class="card">
+        <h2>{{ t.get('dhcp.title', 'DHCP Server') }} <span class="muted" id="dhcpState"></span></h2>
+        <p class="muted" style="margin:0 0 12px">{{ t.get('dhcp.desc', 'سرور DHCP داخلی؛ کلاینت‌های LAN و وای‌فای خودکار IP می‌گیرند.') }}</p>
+        <div class="grid2">
+          <div>
+            <h3 style="margin-top:0">LAN <span class="muted" id="dhcpLanIf"></span></h3>
+            <label class="chk"><input type="checkbox" id="dhcpLanEn"> {{ t.get('dhcp.enabled', 'فعال باشد') }}</label>
+            <div class="fld"><label>{{ t.get('dhcp.start', 'شروع رنج') }}</label>
+              <input id="dhcpLanStart" dir="ltr" placeholder="192.168.10.100"></div>
+            <div class="fld"><label>{{ t.get('dhcp.end', 'پایان رنج') }}</label>
+              <input id="dhcpLanEnd" dir="ltr" placeholder="192.168.10.200"></div>
+            <div class="fld"><label>{{ t.get('dhcp.lease', 'مدت اجاره') }}</label>
+              <select id="dhcpLanLease">
+                <option value="1h">۱ ساعت</option>
+                <option value="6h">۶ ساعت</option>
+                <option value="12h" selected>۱۲ ساعت</option>
+                <option value="1d">۱ روز</option>
+                <option value="7d">۷ روز</option>
+              </select></div>
+            <div class="fld"><label>{{ t.get('dhcp.gw', 'Gateway') }}</label>
+              <input id="dhcpLanGw" dir="ltr" placeholder="خالی = IP روتر"></div>
+            <div class="fld"><label>{{ t.get('dhcp.dns', 'DNS') }}</label>
+              <input id="dhcpLanDns" dir="ltr" placeholder="خالی = IP روتر"></div>
+            <div class="fld"><label>{{ t.get('dhcp.domain', 'دامنه داخلی') }}</label>
+              <input id="dhcpLanDomain" dir="ltr" value="filtergate.lan"></div>
+          </div>
+          <div>
+            <h3 style="margin-top:0">Wi-Fi <span class="muted" id="dhcpWifiIf"></span></h3>
+            <label class="chk"><input type="checkbox" id="dhcpWifiEn"> {{ t.get('dhcp.enabled', 'فعال باشد') }}</label>
+            <div class="fld"><label>{{ t.get('dhcp.start', 'شروع رنج') }}</label>
+              <input id="dhcpWifiStart" dir="ltr" placeholder="192.168.10.100"></div>
+            <div class="fld"><label>{{ t.get('dhcp.end', 'پایان رنج') }}</label>
+              <input id="dhcpWifiEnd" dir="ltr" placeholder="192.168.10.200"></div>
+            <div class="fld"><label>{{ t.get('dhcp.lease', 'مدت اجاره') }}</label>
+              <select id="dhcpWifiLease">
+                <option value="1h">۱ ساعت</option>
+                <option value="6h">۶ ساعت</option>
+                <option value="12h" selected>۱۲ ساعت</option>
+                <option value="1d">۱ روز</option>
+                <option value="7d">۷ روز</option>
+              </select></div>
+            <div class="fld"><label>{{ t.get('dhcp.gw', 'Gateway') }}</label>
+              <input id="dhcpWifiGw" dir="ltr" placeholder="خالی = IP روتر"></div>
+            <div class="fld"><label>{{ t.get('dhcp.dns', 'DNS') }}</label>
+              <input id="dhcpWifiDns" dir="ltr" placeholder="خالی = IP روتر"></div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="saveDhcp('both')">{{ t.get('dhcp.apply', 'ذخیره و اعمال DHCP') }}</button>
+          <button onclick="saveDhcp('lan')">فقط LAN</button>
+          <button onclick="saveDhcp('wifi')">فقط Wi-Fi</button>
+          <span class="muted" id="dhcpMsg"></span>
+        </div>
+        <h3>{{ t.get('dhcp.leases', 'اجاره‌های فعال') }} <span class="muted" id="leaseCount"></span></h3>
+        <table>
+          <thead><tr><th>IP</th><th>MAC</th><th>نام</th><th>انقضا</th></tr></thead>
+          <tbody id="leaseBody"></tbody>
+        </table>
       </div>
 
       <div class="grid2">
@@ -430,6 +531,11 @@
           </div>
           <div class="fld"><label>DNS <span class="muted">(با فاصله یا کاما)</span></label>
             <input id="wanDns" placeholder="1.1.1.1 8.8.8.8"></div>
+          <div class="row" style="margin-top:10px;flex-wrap:wrap">
+            <button class="ghost sm" onclick="dnsSuggest('wan')">پیشنهاد DNS با پینگ</button>
+            <span class="muted" id="wanDnsMsg" style="font-size:12px"></span>
+          </div>
+          <div id="wanDnsBox" hidden></div>
           <div class="row" style="margin-top:12px">
             <button class="primary" onclick="saveIp('wan')">اعمال روی WAN</button>
           </div>
@@ -448,10 +554,79 @@
           </div>
           <div class="fld"><label>DNS برای کلاینت‌ها</label>
             <input id="lanDns" placeholder="خالی = همان IP روتر"></div>
+          <div class="row" style="margin-top:10px;flex-wrap:wrap">
+            <button class="ghost sm" onclick="dnsSuggest('lan')">پیشنهاد DNS با پینگ</button>
+            <span class="muted" id="lanDnsMsg" style="font-size:12px"></span>
+          </div>
+          <div id="lanDnsBox" hidden></div>
           <div class="row" style="margin-top:12px">
             <button class="primary" onclick="saveIp('lan')">اعمال روی LAN</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ============ اسکن IP کلودفلر ============ -->
+    <section id="view-cfscan" hidden>
+      <div class="card">
+        <h2>{{ t.get('cf.title', 'اسکن IP کلودفلر') }}</h2>
+        <p class="muted" style="margin:0 0 12px">{{ t.get('cf.desc', 'IPهای تمیز کلودفلر را پیدا می‌کند: پینگ، TLS، سرعت دانلود و Colo.') }}</p>
+        <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <label style="min-width:120px">تعداد IP
+            <input id="cfCount" type="number" value="120" min="10" max="600" style="width:90px"></label>
+          <label>پورت‌ها
+            <input id="cfPorts" dir="ltr" value="443" style="width:170px" placeholder="443,2053,8443"></label>
+          <label>سنجش سرعت
+            <input id="cfDeep" type="number" value="8" min="1" max="20" style="width:70px"></label>
+          <label class="chk"><input type="checkbox" id="cfSpeed" checked> دانلود واقعی</label>
+          <button class="primary" onclick="cfScan()">شروع اسکن</button>
+          <button onclick="cfLoad()">نمایش آخرین نتیجه</button>
+          <span class="muted" id="cfMsg"></span>
+        </div>
+        <div class="upd-box" id="cfLog" hidden></div>
+      </div>
+      <div class="card">
+        <h2>نتیجه <span class="muted" id="cfMeta"></span></h2>
+        <table>
+          <thead><tr><th>#</th><th>IP</th><th>پورت</th><th>TCP</th><th>TLS</th><th>Colo</th><th>سرعت</th><th>امتیاز</th><th>وضعیت</th><th></th></tr></thead>
+          <tbody id="cfBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ DDNS ============ -->
+    <section id="view-ddns" hidden>
+      <div class="card">
+        <h2>{{ t.get('ddns.title', 'DDNS — آدرس دائم') }} <span class="muted" id="ddnsState"></span></h2>
+        <p class="muted" style="margin:0 0 12px">{{ t.get('ddns.desc', 'آدرس دامنه را با IP عمومی متغیر به‌روز نگه می‌دارد.') }}</p>
+        <div class="grid2">
+          <div>
+            <div class="fld"><label>سرویس</label>
+              <select id="ddnsProvider" onchange="ddnsFields()"></select></div>
+            <label class="chk"><input type="checkbox" id="ddnsEn"> فعال باشد (سرویس هر چند دقیقه چک می‌کند)</label>
+            <div class="fld"><label>فاصله بررسی (ثانیه)</label>
+              <input id="ddnsInterval" type="number" value="300" min="60" max="3600"></div>
+          </div>
+          <div id="ddnsFieldsBox"></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="ddnsSave()">ذخیره</button>
+          <button onclick="ddnsNow()">به‌روزرسانی الان</button>
+          <span class="muted" id="ddnsMsg"></span>
+        </div>
+        <div class="row" style="margin-top:14px;gap:20px;flex-wrap:wrap">
+          <span class="muted">IP عمومی: <b id="ddnsIp">—</b></span>
+          <span class="muted">آدرس: <b id="ddnsHost">—</b></span>
+          <span class="muted">DNS فعلی: <b id="ddnsResolved">—</b></span>
+          <span id="ddnsMatch"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>تاریخچه به‌روزرسانی</h2>
+        <table>
+          <thead><tr><th>زمان</th><th>IP</th><th>نتیجه</th><th>پیام</th></tr></thead>
+          <tbody id="ddnsHist"></tbody>
+        </table>
       </div>
     </section>
 
@@ -552,6 +727,7 @@
         <div class="row" style="margin-bottom:14px">
           <button class="primary" onclick="autoBest()">انتخاب خودکار بهترین</button>
           <button onclick="pingAll()">پینگ همه</button>
+          <button onclick="testAll()">تست کامل (TCP + TLS + هسته)</button>
           <button class="ghost" onclick="testTunnel()">تست اتصال خروجی</button>
           <span class="muted" id="outMsg"></span>
         </div>
@@ -609,13 +785,17 @@
 
       <div class="card" id="vpnGateCard" hidden>
         <h2>سرورهای VPN Gate</h2>
-        <div class="row" style="margin-bottom:12px">
+        <div class="row" style="margin-bottom:12px;flex-wrap:wrap">
           <input id="vgCountry" placeholder="کد کشور مثل JP (خالی = همه)" style="width:200px">
           <button onclick="loadVpnGate()">دریافت لیست</button>
+          <button class="primary" onclick="loadVpnGate(true)">تست واقعی و مرتب‌سازی</button>
           <span class="muted" id="vgMsg"></span>
         </div>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">
+          عدد «Ping» خود سایت VPN Gate قابل اعتماد نیست؛ دکمه‌ی «تست واقعی» خودش TCP و HTTPS هر سرور را می‌سنجد.
+        </p>
         <table>
-          <thead><tr><th>کشور</th><th>میزبان</th><th>پینگ</th><th>امتیاز</th><th></th></tr></thead>
+          <thead><tr><th>کشور</th><th>میزبان</th><th>TCP واقعی</th><th>HTTPS</th><th>امتیاز</th><th></th></tr></thead>
           <tbody id="vgBody"></tbody>
         </table>
       </div>
@@ -1268,6 +1448,7 @@ function toast(msg, err) {
   _tt = setTimeout(() => t.className = 'toast', 3200);
 }
 const api = (u, o) => fetch(u, o).then(r => r.json()).catch(e => ({ok:false, msg:String(e)}));
+let DHCPS = null, DDNS = null, DDNSPROV = [];
 const fmtMB = n => (n/1048576).toFixed(2) + ' MB/s';
 function esc(v) {
   var s = String(v == null ? '' : v);
@@ -1505,6 +1686,7 @@ async function loadNet() {
   badge.className = 'badge ' + (ap.active ? 'on' : 'off');
 
   loadApClients();
+  loadIfChanges();
 }
 
 function toggleMode(which) {
@@ -1972,8 +2154,14 @@ async function loadVpn(){
   if (r.error) { toast('خطا در خواندن وضعیت VPN'); return; }
   VPN = r;
   const act = r.active;
+  const live = r.live || {};
   $('vpnActive').innerHTML = act
-    ? `<b class="badge on">فعال</b> <span style="margin-inline-start:8px">${esc(act.name)} — ${esc(act.iface)}</span>`
+    ? `<b class="badge ${live.ok ? 'on' : 'off'}">${live.ok ? 'فعال و سالم' : 'فعال (بدون عبور ترافیک)'}</b>
+       <span style="margin-inline-start:8px">${esc(act.name)} — ${esc(act.iface)}</span>
+       ${live.iface_ip ? `<span class="muted" style="margin-inline-start:8px" dir="ltr">IP: ${esc(live.iface_ip)}</span>` : ''}
+       ${live.http_ms ? `<span class="muted" style="margin-inline-start:8px">HTTP: ${live.http_ms}ms</span>` : ''}
+       ${live.egress_ip ? `<span class="muted" style="margin-inline-start:8px" dir="ltr">خروجی: ${esc(live.egress_ip)}</span>` : ''}
+       ${live.ok ? '' : `<div class="muted" style="margin-top:6px;font-size:12px">${esc(live.msg || 'ترافیک از کارت VPN عبور نمی‌کند')}</div>`}`
     : '<b>هیچ VPN فعالی نیست</b>یکی از پروفایل‌های زیر را بالا بیاورید';
 
   $('vpnCount').textContent = `(${r.profiles.length})`;
@@ -2018,23 +2206,28 @@ async function testVpn(){
   $('vpnMsg').textContent = r.ok ? `اتصال برقرار است (${r.ms} ms)` : ('خطا: ' + (r.msg || ''));
 }
 
-async function loadVpnGate(){
-  $('vgMsg').innerHTML = '<span class="spinner"></span> دریافت لیست…';
+async function loadVpnGate(real){
+  $('vgMsg').innerHTML = '<span class="spinner"></span> ' + (real ? 'در حال تست واقعی سرورها…' : 'دریافت لیست…');
   const c = ($('vgCountry') || {}).value || '';
-  const r = await api('/api/vpngate' + (c ? ('?country=' + encodeURIComponent(c)) : ''));
+  const r = real
+    ? await api('/api/vpngate/best?limit=20' + (c ? '&country=' + encodeURIComponent(c) : ''))
+    : await api('/api/vpngate' + (c ? ('?country=' + encodeURIComponent(c)) : ''));
   if (!r.ok) { $('vgMsg').textContent = r.msg || 'خطا'; return; }
-  $('vgMsg').textContent = `${r.servers.length} سرور از ${r.total} مورد`;
+  $('vgMsg').textContent = real
+    ? `${r.alive || 0} سرور پاسخ‌ده از ${r.tested || 0} تست‌شده`
+    : `${r.servers.length} سرور از ${r.total} مورد`;
   window.__VG = r.servers;
   $('vgBody').innerHTML = r.servers.length ? r.servers.map((s, i) => `
     <tr>
       <td>${esc(s.country)}</td>
       <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">
         ${esc(s.ip)}</td>
-      <td>${latHtml(s.ping > 0 ? s.ping : null)}</td>
-      <td>${s.score}</td>
+      <td>${latHtml(s.tcp_ms != null ? s.tcp_ms : null)}</td>
+      <td>${(s.test && s.test.http_ms) ? s.test.http_ms + 'ms' : '—'}</td>
+      <td>${s.score_real != null ? s.score_real : s.score}</td>
       <td><button class="sm primary" onclick="addVpnGate(${i})">افزودن</button></td>
     </tr>`).join('')
-    : '<tr><td colspan="5"><div class="empty">سروری پیدا نشد</div></td></tr>';
+    : '<tr><td colspan="6"><div class="empty">سروری پیدا نشد</div></td></tr>';
 }
 
 async function addVpnGate(i){
@@ -2114,6 +2307,30 @@ async function delLink(id) {
   await api(`/api/links/${id}`, {method:'DELETE'});
   loadLinks(); refreshOutboundSummary();
 }
+
+/* ---- تست کامل خروجی‌ها (نه فقط پینگ) ---- */
+async function testAll() {
+  toast('در حال تست کامل همه لینک‌ها… (چند ثانیه)');
+  $('outMsg').textContent = 'در حال تست…';
+  const r = await api('/api/links/test', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
+  if (!r.ok) { toast(r.msg || 'خطا', true); return; }
+  const ok = (r.results || []).filter(x => x.core_ok).length;
+  $('outMsg').textContent = `${r.count} لینک تست شد — ${r.alive} پاسخ داد — ${ok} کانفیگ سالم`;
+  toast(`تست کامل شد: ${r.alive} پاسخ‌ده از ${r.count}`);
+  loadLinks(); loadOutbounds(); refreshOutboundSummary();
+}
+async function testOne(id) {
+  const r = await api('/api/links/test', {method:'POST', headers:{'Content-Type':'application/json'},
+                                          body: JSON.stringify({id})});
+  const t = (r.results || [])[0] || {};
+  const bits = [`TCP: ${t.tcp_ms != null ? t.tcp_ms + 'ms' : 'بدون پاسخ'}`];
+  if (t.tls_ms != null) bits.push(`TLS: ${t.tls_ms}ms`);
+  if (t.path_ms != null) bits.push(`مسیر: ${t.path_ms}ms`);
+  bits.push(t.core_ok === true ? 'کانفیگ سالم ✓' : (t.core_ok === false ? 'کانفیگ خطا ✗' : 'هسته نصب نیست'));
+  toast(bits.join(' · '), !(t.core_ok !== false && t.tcp_ms != null));
+  loadLinks();
+}
+
 async function pingAll() {
   toast('در حال پینگ همه لینک‌ها…');
   await api('/api/links/ping', {method:'POST'});
@@ -2295,11 +2512,351 @@ async function loadLog(which) {
   $('logBox').textContent = r.log || '(خالی)';
 }
 
+
+
+/* ---- شناسایی کارت شبکه جدید ---- */
+async function detectNet() {
+  $('netMsg').textContent = 'در حال تشخیص…';
+  const r = await api('/api/net/detect', {method:'POST'});
+  $('netMsg').textContent = r.ok ? 'تشخیص انجام شد' : (r.msg || 'خطا');
+  toast(r.ok ? 'کارت‌ها دوباره تشخیص داده شد' : (r.msg || 'خطا'), !r.ok);
+  loadNet();
+  loadIfChanges();
+}
+async function loadIfChanges() {
+  const c = await api('/api/net/changes');
+  const box = $('ifChangeBox');
+  if (!box) return;
+  const added = c.added || [], removed = c.removed || [], changed = c.changed || [];
+  if (!added.length && !removed.length && !changed.length) { box.hidden = true; return; }
+  const li = [];
+  added.forEach(a => li.push(`<div>➕ کارت جدید: <b dir="ltr">${esc(a.name)}</b> (${esc(a.type)} · ${esc(a.mac || '')})</div>`));
+  removed.forEach(a => li.push(`<div>➖ کارت قطع/حذف شده: <b dir="ltr">${esc(a.name)}</b></div>`));
+  changed.forEach(a => li.push(`<div>⟳ MAC تغییر کرد: <b dir="ltr">${esc(a.name)}</b> ${esc(a.old_mac || '')} → ${esc(a.new_mac || '')}</div>`));
+  box.innerHTML = li.join('') + '<div class="muted" style="margin-top:6px">اگر کارتی اضافه شده، «تشخیص خودکار کارت‌ها» را بزنید تا نقش‌ها به‌روز شود.</div>';
+  box.hidden = false;
+}
+
+
+/* ---- پیشنهاد DNS با سنجش واقعی ---- */
+async function dnsSuggest(which) {
+  const box = $(which + 'DnsBox'), msg = $(which + 'DnsMsg');
+  msg.innerHTML = '<span class="spinner"></span> در حال سنجش DNSها…';
+  box.hidden = false;
+  box.innerHTML = '';
+  const extra = ($(which + 'Dns').value || '').trim();
+  const r = await api('/api/dns/suggest' + (extra ? '?extra=' + encodeURIComponent(extra) : ''));
+  if (!r.results) { msg.textContent = r.msg || 'خطا در سنجش'; return; }
+  const ok = r.results.filter(x => x.ok);
+  msg.textContent = ok.length ? `${ok.length} DNS پاسخ داد` : 'هیچ DNS پاسخی نداد';
+  box.innerHTML = '<table style="margin-top:8px"><thead><tr><th>ارائه‌دهنده</th><th>آدرس</th>' +
+    '<th>پینگ DNS</th><th>TCP:53</th><th>توضیح</th><th></th></tr></thead><tbody>' +
+    r.results.map(x => `<tr>
+      <td>${esc(x.name)}</td>
+      <td dir="ltr" style="font-family:ui-monospace,monospace;font-size:11.5px">${esc(x.ip)}${x.ip2 ? ' · ' + esc(x.ip2) : ''}</td>
+      <td>${latHtml(x.dns_ms)}</td>
+      <td>${latHtml(x.tcp_ms)}</td>
+      <td class="muted" style="font-size:11.5px">${esc(x.note || '')}</td>
+      <td>${x.ok ? `<button class="sm primary" onclick="dnsUse('${which}','${esc(x.ip)}','${esc(x.ip2)}')">انتخاب</button>` : '<span class="muted">بدون پاسخ</span>'}</td>
+    </tr>`).join('') + '</tbody></table>';
+}
+function dnsUse(which, ip, ip2) {
+  $(which + 'Dns').value = (ip + (ip2 ? ' ' + ip2 : '')).trim();
+  toast('DNS انتخاب شد — برای اعمال، دکمه‌ی اعمال را بزنید');
+}
+
+/* ================= DHCP Server ================= */
+function dhcpFill() {
+  const r = DHCPS; if (!r) return;
+  const L = r.lan || {}, W = r.wifi || {};
+  const st = $('dhcpState');
+  if (st) {
+    st.textContent = r.dnsmasq_active ? 'dnsmasq: فعال' : 'dnsmasq: خاموش';
+    st.className = 'muted';
+  }
+  $('dhcpLanIf').textContent = L.iface ? '(' + L.iface + ')' : '';
+  $('dhcpLanEn').checked = !!L.enabled;
+  $('dhcpLanStart').value = L.start || '';
+  $('dhcpLanEnd').value = L.end || '';
+  $('dhcpLanLease').value = L.lease || '12h';
+  $('dhcpLanGw').value = L.gateway || '';
+  $('dhcpLanDns').value = L.dns || '';
+  $('dhcpLanDomain').value = L.domain || 'filtergate.lan';
+  $('dhcpWifiIf').textContent = W.iface ? '(' + W.iface + ')' : '(اکسس‌پوینت خاموش)';
+  $('dhcpWifiEn').checked = !!W.enabled;
+  $('dhcpWifiStart').value = W.start || '';
+  $('dhcpWifiEnd').value = W.end || '';
+  $('dhcpWifiLease').value = W.lease || '12h';
+  $('dhcpWifiGw').value = W.gateway || '';
+  $('dhcpWifiDns').value = W.dns || '';
+  const ls = r.leases || [];
+  $('leaseCount').textContent = ls.length ? '(' + ls.length + ')' : '';
+  $('leaseBody').innerHTML = ls.length
+    ? ls.map(l => `<tr><td dir="ltr">${esc(l.ip)}</td><td dir="ltr">${esc(l.mac)}</td>
+        <td>${esc(l.name)}</td><td dir="ltr">${esc(l.expires)}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">هنوز کلاینتی IP نگرفته است</td></tr>';
+}
+async function loadDhcp() {
+  const r = await api('/api/net/dhcp');
+  if (r && r.lan) { DHCPS = r; dhcpFill(); }
+}
+async function saveDhcp(target) {
+  const cfgLan = () => ({
+    enabled: $('dhcpLanEn').checked,
+    start: $('dhcpLanStart').value.trim(),
+    end: $('dhcpLanEnd').value.trim(),
+    lease: $('dhcpLanLease').value,
+    gateway: $('dhcpLanGw').value.trim(),
+    dns: $('dhcpLanDns').value.trim(),
+    domain: $('dhcpLanDomain').value.trim()
+  });
+  const cfgWifi = () => ({
+    enabled: $('dhcpWifiEn').checked,
+    start: $('dhcpWifiStart').value.trim(),
+    end: $('dhcpWifiEnd').value.trim(),
+    lease: $('dhcpWifiLease').value,
+    gateway: $('dhcpWifiGw').value.trim(),
+    dns: $('dhcpWifiDns').value.trim()
+  });
+  const post = (tgt, config) => api('/api/net/dhcp', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({target: tgt, config})
+  });
+  let msgs = [];
+  let ok = true;
+  if (target === 'lan' || target === 'both') {
+    const r = await post('lan', cfgLan());
+    ok = ok && r.ok; if (!r.ok) msgs.push('LAN: ' + (r.msg || 'خطا'));
+  }
+  if (target === 'wifi' || target === 'both') {
+    const r = await post('wifi', cfgWifi());
+    ok = ok && r.ok; if (!r.ok) msgs.push('Wi-Fi: ' + (r.msg || 'خطا'));
+  }
+  toast(ok ? 'DHCP اعمال شد' : msgs.join(' | '), !ok);
+  $('dhcpMsg').textContent = ok ? 'اعمال شد' : msgs.join(' | ');
+  loadDhcp();
+}
+
+/* ================= DDNS ================= */
+function ddnsFields() {
+  const prov = (DDNSPROV.find(p => p.id === $('ddnsProvider').value) || {fields: []});
+  const cur = (DDNS.fields || {});
+  const LABEL = {zone:'نام ناحیه (example.com)', record:'رکورد (router.example.com)',
+    token:'توکن/رمز API', domain:'زیردامنه (بدون .duckdns.org)',
+    hostname:'هاست‌نیم', username:'نام کاربری', password:'رمز عبور', url:'URL به‌روزرسانی'};
+  $('ddnsFieldsBox').innerHTML = prov.fields.map(f => `
+    <div class="fld"><label>${esc(LABEL[f] || f)}</label>
+      <input id="ddnsF_${f}" dir="ltr" value="${esc(cur[f] || '')}"
+             placeholder="${f === 'url' ? 'https://example.com/update?ip={ip}' : ''}"></div>`).join('')
+    + `<div class="muted" style="font-size:12px;margin-top:6px">${esc(prov.hint || '')}</div>`;
+}
+function ddnsFill() {
+  if (!DDNS || !DDNS.providers) return;
+  DDNSPROV = DDNS.providers;
+  $('ddnsProvider').innerHTML = DDNSPROV.map(p =>
+    `<option value="${esc(p.id)}" ${DDNS.provider === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  $('ddnsEn').checked = !!DDNS.enabled;
+  $('ddnsInterval').value = DDNS.interval || 300;
+  ddnsFields();
+  $('ddnsIp').textContent = DDNS.current_ip || '—';
+  const f = DDNS.fields || {};
+  $('ddnsHost').textContent = f.record || f.hostname || (f.domain ? f.domain + '.duckdns.org' : '—');
+  $('ddnsResolved').textContent = DDNS.resolved || '—';
+  $('ddnsMatch').innerHTML = DDNS.dns_matches
+    ? '<span class="badge on">DNS همگام است</span>'
+    : (DDNS.resolved ? '<span class="badge off">DNS هنوز به‌روز نشده</span>' : '');
+  $('ddnsState').textContent = DDNS.enabled
+    ? (DDNS.last_ok ? 'آخرین به‌روزرسانی موفق' : (DDNS.last_msg || 'در انتظار'))
+    : 'خاموش';
+  const h = DDNS.history || [];
+  $('ddnsHist').innerHTML = h.length ? h.map(x => `<tr>
+      <td dir="ltr">${new Date(x.ts * 1000).toLocaleString('fa-IR')}</td>
+      <td dir="ltr">${esc(x.ip)}</td>
+      <td>${x.ok ? '<span class="badge on">موفق</span>' : '<span class="badge off">خطا</span>'}</td>
+      <td class="muted" style="font-size:12px">${esc(x.msg || '')}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">هنوز به‌روزرسانی‌ای انجام نشده</td></tr>';
+}
+async function loadDdns() {
+  const r = await api('/api/ddns');
+  if (r && r.providers) { DDNS = r; ddnsFill(); }
+}
+async function ddnsSave() {
+  const prov = (DDNSPROV.find(p => p.id === $('ddnsProvider').value) || {fields: []});
+  const fields = {};
+  prov.fields.forEach(f => { const el = $('ddnsF_' + f); if (el) fields[f] = el.value.trim(); });
+  const r = await api('/api/ddns', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({enabled: $('ddnsEn').checked, provider: $('ddnsProvider').value,
+                          interval: +$('ddnsInterval').value, fields})});
+  toast(r.ok ? 'ذخیره شد' : (r.msg || 'خطا'), !r.ok);
+  if (r.update && r.update.msg) toast('DDNS: ' + r.update.msg, !r.update.ok);
+  $('ddnsMsg').textContent = (r.update && r.update.msg) || '';
+  loadDdns();
+}
+async function ddnsNow() {
+  $('ddnsMsg').textContent = 'در حال به‌روزرسانی…';
+  const r = await api('/api/ddns/update', {method:'POST'});
+  toast((r.ok ? 'DDNS: ' : 'خطا: ') + (r.msg || ''), !r.ok);
+  $('ddnsMsg').textContent = r.msg || '';
+  loadDdns();
+}
+
+/* ================= اسکن IP کلودفلر ================= */
+function cfRender(res) {
+  const rows = (res && res.rows) || [];
+  $('cfMeta').textContent = res && res.ts
+    ? `(${rows.length} نتیجه از ${res.tested} IP تست‌شده — ${new Date(res.ts*1000).toLocaleString('fa-IR')})`
+    : '';
+  $('cfBody').innerHTML = rows.length ? rows.map((r, i) => `<tr>
+      <td>${i + 1}</td>
+      <td dir="ltr" style="font-family:ui-monospace,monospace">${esc(r.ip)}</td>
+      <td dir="ltr">${r.port || 443}</td>
+      <td>${latHtml(r.tcp_ms)}</td>
+      <td>${latHtml(r.tls_ms)}</td>
+      <td dir="ltr">${esc(r.colo || '—')}</td>
+      <td>${r.speed_mbps != null ? r.speed_mbps + ' Mbps' : '—'}</td>
+      <td><b>${r.score != null ? r.score : '—'}</b></td>
+      <td>${r.dirty ? '<span class="badge off">آلوده</span>' : '<span class="badge on">تمیز</span>'}</td>
+      <td><button class="sm ghost" onclick="cfCopy('${esc(r.ip)}', ${r.port || 443})">کپی</button></td>
+    </tr>`).join('')
+    : '<tr><td colspan="10" class="muted">نتیجه‌ای نیست — اسکن را شروع کنید</td></tr>';
+}
+async function cfLoad() {
+  const r = await api('/api/cfscan');
+  if (r.cached) cfRender(r.cached);
+  if (r.job && r.job.running) cfPoll();
+}
+async function cfScan() {
+  const ports = ($('cfPorts').value || '443').split(/[\s,]+/).filter(Boolean).map(Number);
+  const body = {count: +$('cfCount').value || 120, ports: ports.length ? ports : [443],
+                deep: +$('cfDeep').value || 8, speed: $('cfSpeed').checked};
+  $('cfLog').hidden = false;
+  $('cfLog').textContent = 'در حال شروع…';
+  const r = await api('/api/cfscan', {method:'POST', headers:{'Content-Type':'application/json'},
+                                     body: JSON.stringify(body)});
+  if (!r.ok) { toast(r.msg || 'خطا', true); return; }
+  cfPoll();
+}
+let CF_TIMER = null;
+function cfPoll() {
+  if (CF_TIMER) return;
+  CF_TIMER = setInterval(async () => {
+    const r = await api('/api/cfscan');
+    if (r.job) {
+      $('cfLog').hidden = false;
+      $('cfLog').textContent = (r.job.log || []).join('\n') || '…';
+      if (!r.job.running) {
+        clearInterval(CF_TIMER); CF_TIMER = null;
+        if (r.job.result) cfRender(r.job.result);
+        toast('اسکن تمام شد');
+      }
+    }
+  }, 2000);
+}
+function cfCopy(ip, port) {
+  const txt = ip + ':' + port;
+  navigator.clipboard ? navigator.clipboard.writeText(txt) : null;
+  toast('کپی شد: ' + txt);
+}
+
+/* ================= گراف خروجی + قدرت سرور ================= */
+function egDraw(canvasId, rows) {
+  const cv = $(canvasId); if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 420, h = 150;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const pad = 28;
+  const vals = rows.map(r => r.http_ms).filter(v => v != null);
+  const maxV = Math.max(100, ...vals) * 1.15;
+  ctx.strokeStyle = 'rgba(120,140,170,.25)'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const y = pad + (h - pad * 1.4) * i / 3;
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - 8, y); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(150,170,195,.85)'; ctx.font = '10px sans-serif';
+  ctx.fillText(Math.round(maxV) + 'ms', 2, pad + 3);
+  ctx.fillText('0', 12, h - pad * 0.35);
+  if (!rows.length) {
+    ctx.fillStyle = 'rgba(150,170,195,.7)';
+    ctx.fillText('هنوز نمونه‌ای ثبت نشده', w / 2 - 60, h / 2);
+    return;
+  }
+  const n = rows.length;
+  const xOf = i => pad + (w - pad - 8) * (n === 1 ? 0.5 : i / (n - 1));
+  const yOf = v => pad + (h - pad * 1.4) * (1 - Math.min(1, v / maxV));
+  ctx.beginPath();
+  let started = false;
+  rows.forEach((r, i) => {
+    if (r.http_ms == null) return;
+    const x = xOf(i), y = yOf(r.http_ms);
+    started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    started = true;
+  });
+  ctx.strokeStyle = '#3ddc97'; ctx.lineWidth = 2; ctx.stroke();
+  rows.forEach((r, i) => {
+    if (r.http_ms == null) return;
+    ctx.beginPath(); ctx.arc(xOf(i), yOf(r.http_ms), 2.2, 0, 7);
+    ctx.fillStyle = r.http_ms < 400 ? '#3ddc97' : (r.http_ms < 1200 ? '#ffb020' : '#ff5f56');
+    ctx.fill();
+  });
+}
+async function loadEgress() {
+  const r = await api('/api/egress?hours=24');
+  if (!r.series) return;
+  const v2 = r.series.filter(x => x.kind === 'v2ray');
+  const vp = r.series.filter(x => x.kind === 'vpn');
+  egDraw('egV2Chart', v2);
+  egDraw('egVpnChart', vp);
+  const lastV2 = r.last_v2ray, lastVp = r.last_vpn;
+  const fmt = x => x ? `${x.http_ms != null ? x.http_ms + ' ms' : '—'} · ${x.speed_mbps != null ? x.speed_mbps + ' Mbps' : '—'} · ${x.egress_ip || '—'}` : '—';
+  $('egV2Name').textContent = lastV2 && lastV2.name ? '(' + lastV2.name + ')' : '';
+  $('egVpnName').textContent = lastVp && lastVp.name ? '(' + lastVp.name + ')' : '';
+  $('egV2State').textContent = lastV2 ? (lastV2.http_code === '204' || lastV2.http_code === '200' ? 'سالم' : 'مشکل') : '—';
+  $('egV2State').className = 'badge ' + (lastV2 && lastV2.http_ms != null ? 'on' : 'off');
+  $('egVpnState').textContent = lastVp ? (lastVp.http_ms != null ? 'سالم' : 'مشکل') : '—';
+  $('egVpnState').className = 'badge ' + (lastVp && lastVp.http_ms != null ? 'on' : 'off');
+  $('egV2Meta').textContent = fmt(lastV2);
+  $('egVpnMeta').textContent = fmt(lastVp);
+}
+async function egSample() {
+  toast('در حال نمونه‌گیری…');
+  const r = await api('/api/egress/sample', {method:'POST', headers:{'Content-Type':'application/json'},
+                                            body: JSON.stringify({speed:true, all:true})});
+  const rs = r.results || [r];
+  const okOne = rs.find(x => x.http_ms != null);
+  toast(okOne ? `پینگ خروجی: ${okOne.http_ms} ms` : 'خروجی پاسخ نداد', !okOne);
+  loadEgress();
+}
+async function powerAct(action) {
+  const label = action === 'reboot' ? 'ری‌استارت' : 'خاموش کردن';
+  if (!confirm(`سرور ${label} شود؟ (۳۰ ثانیه فرصت لغو دارید)`)) return;
+  const pw = prompt('برای تأیید، رمز عبور پنل را وارد کنید:');
+  if (!pw) return;
+  const r = await api('/api/system/power', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action, password: pw, delay: 30})});
+  $('powerMsg').textContent = r.msg || '';
+  toast(r.ok ? r.msg : (r.msg || 'خطا'), !r.ok);
+}
+async function powerCancel() {
+  const pw = prompt('برای لغو زمان‌بندی، رمز عبور پنل را وارد کنید:');
+  if (!pw) return;
+  const r = await api('/api/system/power', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action:'cancel', password: pw})});
+  $('powerMsg').textContent = r.msg || '';
+  toast(r.ok ? r.msg : (r.msg || 'خطا'), !r.ok);
+}
+
 /* ---------------- init ---------------- */
 refreshSystem();
 refreshTraffic();
 refreshOutboundSummary();
 loadNet();
+loadDhcp();
+loadDdns();
+loadEgress();
+setInterval(loadEgress, 120000);
 drawChart([]);
 setInterval(refreshSystem, 5000);
 refreshStats();

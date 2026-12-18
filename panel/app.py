@@ -52,6 +52,9 @@ notifier = _opt("notifier")
 pupdate  = _opt("panel_update")
 history  = _opt("history")
 i18n     = _opt("i18n")
+ddns     = _opt("ddns")
+cfscan   = _opt("cfscan")
+egress   = _opt("egress")
 
 # ---- secret ----
 if os.path.exists(SECRET):
@@ -95,6 +98,10 @@ ALLOWED_SUDO = {
     "ap_stop":      ["/bin/systemctl", "stop", "hostapd"],
     "ap_start":     ["/bin/systemctl", "start", "hostapd"],
     "ap_status":    ["/bin/systemctl", "is-active", "hostapd"],
+    "detect_net":   ["/opt/filtergate/detect-net.sh", "--apply"],
+    "dhcp_restart": ["/bin/systemctl", "restart", "dnsmasq"],
+    "ddns_restart": ["/bin/systemctl", "restart", "filtergate-ddns"],
+    "power_schedule": ["/opt/filtergate/power.sh"],
 }
 
 def sudo_run(key, timeout=30):
@@ -696,6 +703,35 @@ def api_link_ping(link_id):
 # ============================================================
 #  API: ساب‌اسکرایب
 # ============================================================
+@app.route("/api/links/test", methods=["POST"])
+@login_required
+@core_required
+def api_links_test():
+    """تست کامل همه لینک‌ها: TCP + TLS + اعتبار کانفیگ با خود هسته"""
+    d = request.get_json(force=True) or {}
+    if d.get("id"):
+        items = [i for i in xm.load_links() if i.get("id") == d["id"]]
+        if not items:
+            return jsonify(ok=False, msg="لینک پیدا نشد"), 404
+        r = xm.test_link(items[0])
+        # ذخیره نتیجه روی همان لینک
+        allitems = xm.load_links()
+        for i in allitems:
+            if i.get("id") == r["id"]:
+                i["test"] = r
+                i["score"] = r["score"]
+                i["ping_ms"] = r["tcp_ms"]
+        xm.save_links(allitems)
+        return jsonify(ok=True, results=[r], count=1)
+    return jsonify(xm.test_all())
+
+@app.route("/api/links/best")
+@login_required
+@core_required
+def api_links_best():
+    limit = int(request.args.get("limit", 5) or 5)
+    return jsonify(items=xm.best_links(limit))
+
 @app.route("/api/subs", methods=["GET", "POST"])
 @login_required
 @core_required
@@ -899,6 +935,175 @@ def api_net_dns():
     if isinstance(dns, str):
         dns = [x.strip() for x in dns.replace(",", " ").split() if x.strip()]
     return jsonify(nm.apply_dns(dns))
+
+# ---------- DHCP Server (LAN و Wi-Fi) ----------
+@app.route("/api/dns/suggest")
+@login_required
+@net_required
+def api_dns_suggest():
+    extra = (request.args.get("extra") or "").replace(",", " ").split()
+    return jsonify(nm.dns_benchmark(extra=extra[:6]))
+
+@app.route("/api/net/dhcp", methods=["GET"])
+@login_required
+@net_required
+def api_net_dhcp_get():
+    return jsonify(nm.dhcp_status())
+
+@app.route("/api/net/dhcp", methods=["POST"])
+@login_required
+@net_required
+def api_net_dhcp_save():
+    d = request.get_json(force=True) or {}
+    target = d.get("target", "both")
+    return jsonify(nm.save_dhcp(target, d.get("config") or d))
+
+@app.route("/api/net/dhcp/leases", methods=["GET"])
+@login_required
+@net_required
+def api_net_dhcp_leases():
+    st = nm.dhcp_status()
+    return jsonify(leases=st.get("leases", []), count=st.get("lease_count", 0))
+
+# ---------- شناسایی کارت شبکه جدید ----------
+# ---------- DDNS ----------
+@app.route("/api/ddns", methods=["GET", "POST"])
+@login_required
+def api_ddns():
+    if ddns is None:
+        return jsonify(ok=False, msg="ماژول DDNS بارگذاری نشده"), 500
+    if request.method == "GET":
+        return jsonify(ddns.status())
+    d = request.get_json(force=True) or {}
+    return jsonify(ddns.configure(d))
+
+@app.route("/api/ddns/update", methods=["POST"])
+@login_required
+def api_ddns_update():
+    if ddns is None:
+        return jsonify(ok=False, msg="ماژول DDNS بارگذاری نشده"), 500
+    return jsonify(ddns.update(force=True))
+
+# ---------- اسکن IP کلودفلر ----------
+CF_JOB = {"running": False, "log": [], "result": None}
+
+@app.route("/api/cfscan", methods=["GET"])
+@login_required
+def api_cfscan_cached():
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    return jsonify({"cached": cfscan.cached(), "job": CF_JOB,
+                    "ranges": {"source": cfscan.ranges()[1],
+                               "count": len(cfscan.ranges()[0])}})
+
+@app.route("/api/cfscan", methods=["POST"])
+@login_required
+def api_cfscan_run():
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    if CF_JOB["running"]:
+        return jsonify(ok=False, msg="یک اسکن در حال اجراست")
+    d = request.get_json(force=True) or {}
+    count = max(10, min(600, int(d.get("count") or 120)))
+    ports = d.get("ports") or [443]
+    ports = [int(p) for p in ports if str(p).isdigit()][:6] or [443]
+    deep = max(1, min(20, int(d.get("deep") or 8)))
+    speed = bool(d.get("speed", True))
+
+    def worker():
+        CF_JOB.update(running=True, log=[], result=None)
+        try:
+            r = cfscan.scan(count, ports, deep, do_speed=speed,
+                            progress=lambda m: CF_JOB["log"].append(m))
+            CF_JOB["result"] = r
+        except Exception as ex:
+            CF_JOB["log"].append(f"خطا: {ex}")
+        finally:
+            CF_JOB["running"] = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jsonify(ok=True, msg=f"اسکن {count} IP شروع شد")
+
+# ---------- مدیریت سرور: ری‌استارت / خاموشی ----------
+POWER = f"{BASE}/power_request.json"
+
+def _password_ok(pw):
+    """تأیید رمز کاربر فعلی برای کارهای حساس (ری‌استارت/خاموشی)"""
+    users = load_users()
+    h = users.get(session.get("user") or "")
+    return bool(h and pw and check_password_hash(h, pw))
+
+@app.route("/api/system/power", methods=["POST"])
+@login_required
+def api_system_power():
+    d = request.get_json(force=True) or {}
+    action = (d.get("action") or "").strip()
+    if action not in ("reboot", "shutdown", "cancel"):
+        return jsonify(ok=False, msg="عملیات نامعتبر"), 400
+    if not _password_ok(d.get("password") or ""):
+        return jsonify(ok=False, msg="رمز عبور اشتباه است"), 403
+    if action == "cancel":
+        try:
+            os.unlink(POWER)
+        except Exception:
+            pass
+        return jsonify(ok=True, msg="زمان‌بندی لغو شد")
+    delay = max(10, min(3600, int(d.get("delay") or 30)))
+    when = int(time.time()) + delay
+    payload = {"action": action, "at": when, "by": session.get("user", "")}
+    json.dump(payload, open(POWER, "w"), ensure_ascii=False)
+    # اجرای واقعی با تایمر systemd (پنل اجازه‌ی shutdown مستقیم ندارد)
+    try:
+        if history:
+            history.event("power", f"{action} scheduled by {session.get('user')} in {delay}s")
+    except Exception:
+        pass
+    sudo_run("power_schedule", timeout=20)
+    return jsonify(ok=True, when=when, delay=delay,
+                   msg=("سرور در %d ثانیه ری‌استارت می‌شود" % delay) if action == "reboot"
+                       else ("سرور در %d ثانیه خاموش می‌شود" % delay))
+
+@app.route("/api/system/power", methods=["GET"])
+@login_required
+def api_system_power_get():
+    try:
+        return jsonify(pending=json.load(open(POWER, encoding="utf-8")))
+    except Exception:
+        return jsonify(pending=None)
+
+# ---------- گراف خروجی (VPN / V2Ray) ----------
+@app.route("/api/egress")
+@login_required
+def api_egress():
+    if egress is None:
+        return jsonify(ok=False, msg="ماژول egress بارگذاری نشده"), 500
+    kind = request.args.get("kind", "all")
+    hours = int(request.args.get("hours", 24) or 24)
+    return jsonify(series=egress.series(kind, hours),
+                   last_vpn=egress.last("vpn"), last_v2ray=egress.last("v2ray"),
+                   kind=egress.current_egress_kind())
+
+@app.route("/api/egress/sample", methods=["POST"])
+@login_required
+def api_egress_sample():
+    if egress is None:
+        return jsonify(ok=False, msg="ماژول egress بارگذاری نشده"), 500
+    d = request.get_json(force=True) or {}
+    if d.get("all"):
+        return jsonify(ok=True, results=egress.sample_all(speed=bool(d.get("speed", True))))
+    return jsonify(egress.sample(speed=bool(d.get("speed", True))))
+
+@app.route("/api/net/changes")
+@login_required
+@net_required
+def api_net_changes():
+    return jsonify(nm.interface_changes())
+
+@app.route("/api/net/detect", methods=["POST"])
+@login_required
+@net_required
+def api_net_detect():
+    return jsonify(nm.detect_and_assign())
 
 @app.route("/api/net/apply", methods=["POST"])
 @login_required
@@ -1130,6 +1335,19 @@ def api_vpngate():
     country = request.args.get("country", "")
     limit = int(request.args.get("limit", 40) or 40)
     return jsonify(vm.vpngate_list(limit=limit, country=country))
+
+@app.route("/api/vpngate/best")
+@login_required
+@vpn_required
+def api_vpngate_best():
+    limit = int(request.args.get("limit", 20) or 20)
+    return jsonify(vm.vpngate_best(limit=limit))
+
+@app.route("/api/vpn/live")
+@login_required
+@vpn_required
+def api_vpn_live():
+    return jsonify(vm.vpn_probe(request.args.get("iface") or None))
 
 @app.route("/api/vpngate/add", methods=["POST"])
 @login_required

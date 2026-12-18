@@ -8,6 +8,19 @@
 #  یا بدون کلون:
 #  curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | sudo bash
 # ============================================================
+# ---------- خود-ترمیم CRLF (قبل از set، فقط دستورهای ساده) ----------
+# با CRLF، bash خطای «set: -: invalid option name» می‌دهد و به هیچ
+# تابعی نمی‌رسد؛ پس خودمان را از یک نسخه‌ی LF دوباره اجرا می‌کنیم.
+_fg_cr=$(od -An -c "$0" 2>/dev/null | grep -c '\\r' || true)
+if [ "${_fg_cr:-0}" != "0" ]; then
+    _self="$(dirname "$0")/.get-lf.$$.sh"
+    sed 's/\r$//' "$0" > "$_self"
+    bash "$_self" "$@"
+    _rc=$?
+    rm -f "$_self"
+    exit $_rc
+fi
+
 set -euo pipefail
 
 REPO="alirezani/filtergate"

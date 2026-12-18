@@ -33,6 +33,8 @@ FA = {
     "nav.security": "امنیت",
     "nav.notify": "اعلان‌ها",
     "nav.update": "به‌روزرسانی",
+    "nav.ddns": "DDNS",
+    "nav.cfscan": "اسکن IP کلودفلر",
     "nav.history": "تاریخچه",
 
     "btn.save": "ذخیره",
@@ -135,7 +137,33 @@ FA = {
     "common.light": "روشن",
     "common.dark": "تاریک",
     "common.logout": "خروج",
-}
+    # ---- DHCP Server ----
+    "dhcp.title": "DHCP Server",
+    "dhcp.desc": "سرور DHCP داخلی؛ کلاینت‌های LAN و وای‌فای خودکار IP می‌گیرند.",
+    "dhcp.enabled": "فعال باشد",
+    "dhcp.start": "شروع رنج",
+    "dhcp.end": "پایان رنج",
+    "dhcp.lease": "مدت اجاره",
+    "dhcp.gw": "Gateway",
+    "dhcp.dns": "DNS",
+    "dhcp.domain": "دامنه داخلی",
+    "dhcp.reserved": "رزرو IP برای MAC",
+    "dhcp.leases": "اجاره‌های فعال",
+    "dhcp.state": "وضعیت",
+    "dhcp.apply": "ذخیره و اعمال DHCP",
+    # ---- DDNS ----
+    "ddns.title": "DDNS — آدرس دائم",
+    "ddns.desc": "آدرس دامنه را با IP عمومی متغیر به‌روز نگه می‌دارد.",
+    # ---- Cloudflare scan ----
+    "cf.title": "اسکن IP کلودفلر",
+    "cf.desc": "IPهای تمیز کلودفلر را پیدا می‌کند: پینگ، TLS، سرعت دانلود و Colo.",
+    # ---- dashboard ----
+    "dash.lastvpn": "آخرین خروجی VPN",
+    "dash.lastv2ray": "آخرین خروجی V2Ray",
+    "dash.power": "مدیریت سرور",
+    "dash.reboot": "ری‌استارت سرور",
+    "dash.shutdown": "خاموش کردن سرور",}
+
 
 EN = {
     "lang.name": "English",
@@ -166,6 +194,8 @@ EN = {
     "nav.notify": "Notifications",
     "nav.update": "Update",
     "nav.history": "History",
+    "nav.ddns": "DDNS",
+    "nav.cfscan": "Cloudflare scan",
 
     "btn.save": "Save",
     "btn.cancel": "Cancel",
@@ -267,6 +297,29 @@ EN = {
     "common.light": "Light",
     "common.dark": "Dark",
     "common.logout": "Sign out",
+    # ---- DHCP Server ----
+    "dhcp.title": "DHCP Server",
+    "dhcp.desc": "Built-in DHCP server; LAN and Wi-Fi clients get an IP automatically.",
+    "dhcp.enabled": "Enabled",
+    "dhcp.start": "Range start",
+    "dhcp.end": "Range end",
+    "dhcp.lease": "Lease time",
+    "dhcp.gw": "Gateway",
+    "dhcp.dns": "DNS",
+    "dhcp.domain": "Local domain",
+    "dhcp.reserved": "Reserve IP for MAC",
+    "dhcp.leases": "Active leases",
+    "dhcp.state": "State",
+    "dhcp.apply": "Save and apply DHCP",
+    "ddns.title": "DDNS — permanent address",
+    "ddns.desc": "Keeps a hostname pointed at your changing public IP.",
+    "cf.title": "Cloudflare IP scanner",
+    "cf.desc": "Finds clean Cloudflare IPs: ping, TLS, download speed and colo.",
+    "dash.lastvpn": "Latest VPN egress",
+    "dash.lastv2ray": "Latest V2Ray egress",
+    "dash.power": "Server power",
+    "dash.reboot": "Reboot server",
+    "dash.shutdown": "Shut down server",
 }
 
 LANGS = {"fa": FA, "en": EN}

@@ -686,6 +686,163 @@ def real_delay(host, port, rounds=3, timeout=3.0):
         return None
     return round(sum(vals) / len(vals), 1)
 
+# ============================================================
+#  تست کامل هر لینک (فراتر از پینگ TCP)
+#  خروجی واقعی V2Ray با پینگ تنها سنجیده نمی‌شود؛ اینجا:
+#  ۱) TCP ۲) TLS/REALITY handshake با SNI واقعی ۳) اتصال از طریق
+#  همان لینک با هسته (xray run -test) و ۴) اگر فعال باشد، تست عبور
+#  HTTP از تونل. نتیجه در links.json ذخیره می‌شود.
+# ============================================================
+def _tls_probe(host, port, sni="", timeout=4.0):
+    """TLS handshake واقعی به host:port با SNI مشخص (ms)"""
+    import ssl
+    if not host or not port:
+        return None
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        t0 = time.time()
+        with socket.create_connection((host, int(port)), timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=sni or host):
+                return round((time.time() - t0) * 1000, 1)
+    except Exception:
+        return None
+
+
+def _http_path_probe(host, port, path, sni="", tls=True, timeout=4.0):
+    """بررسی اینکه مسیر (path) روی همان میزبان پاسخ HTTP می‌دهد.
+    برای لینک‌های WS/gRPC پشت CDN لازم است: پورت باز بودن کافی نیست."""
+    import ssl
+    try:
+        t0 = time.time()
+        if tls:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            raw = socket.create_connection((host, int(port)), timeout)
+            sock = ctx.wrap_socket(raw, server_hostname=sni or host)
+        else:
+            sock = socket.create_connection((host, int(port)), timeout)
+        req = (f"GET {path or '/'} HTTP/1.1\r\nHost: {sni or host}\r\n"
+               f"User-Agent: FilterGate/1.2\r\nConnection: close\r\n\r\n")
+        sock.sendall(req.encode())
+        sock.settimeout(timeout)
+        data = sock.recv(64)
+        sock.close()
+        if not data.startswith(b"HTTP/"):
+            return None
+        return round((time.time() - t0) * 1000, 1)
+    except Exception:
+        return None
+
+
+def _core_test(link):
+    """ساخت کانفیگ تک‌خروجی و اجرای `xray run -test` (اعتبارسنجی واقعی)"""
+    try:
+        cfg = build_xray_config(link, 10899, 10898)
+        # برای تست کانفیگ، قاعده‌های geoip/geosite لازم نیست
+        cfg["routing"] = {"domainStrategy": "AsIs",
+                          "rules": [{"type": "field", "outboundTag": "direct",
+                                     "network": "tcp,udp", "port": "0-65535"}]}
+    except Exception as ex:
+        return {"ok": False, "msg": f"ساخت کانفیگ ناموفق: {ex}"}
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                      dir=f"{BASE}/logs")
+    try:
+        json.dump(cfg, tmp, ensure_ascii=False)
+        tmp.close()
+        env = dict(os.environ, XRAY_LOCATION_ASSET=BASE)
+        r = subprocess.run([XRAY_BIN, "run", "-test", "-c", tmp.name],
+                           capture_output=True, text=True, timeout=20, env=env)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        return {"ok": r.returncode == 0, "msg": out[-200:]}
+    except Exception as ex:
+        return {"ok": False, "msg": str(ex)[:200]}
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except Exception:
+            pass
+
+
+def test_link(link):
+    """تست کامل یک لینک؛ نتیجه‌ی قابل ذخیره در links.json"""
+    host = link.get("host")
+    port = link.get("port")
+    sni = link.get("sni") or link.get("host_hdr") or host
+    out = {"id": link.get("id"), "host": host, "port": port,
+           "tcp_ms": real_delay(host, port, rounds=2, timeout=3.0),
+           "tls_ms": None, "core_ok": None, "core_msg": "", "score": 0,
+           "at": int(time.time())}
+    sec = (link.get("security") or "").lower()
+    if sec in ("tls", "reality"):
+        out["tls_ms"] = _tls_probe(host, port, sni)
+    # WS/GRPC روی CDN: پورت باز بودن کافی نیست؛ مسیر هم باید پاسخ دهد
+    net = (link.get("network") or "tcp").lower()
+    if net in ("ws", "grpc", "h2", "httpupgrade", "xhttp"):
+        out["path_ms"] = _http_path_probe(host, port, link.get("path") or "/",
+                                          sni, bool(link.get("tls") or sec in ("tls", "reality")))
+    # اعتبار کانفیگ با خود هسته (اگر نصب باشد)
+    if os.path.exists(XRAY_BIN):
+        ct = _core_test(link)
+        out["core_ok"] = ct["ok"]
+        out["core_msg"] = ct["msg"]
+    # امتیاز: هرچه سریع‌تر و سالم‌تر بهتر (۰..۱۰۰)
+    sc = 0.0
+    if out["tcp_ms"] is not None:
+        sc += max(0, 45 - min(out["tcp_ms"], 900) / 20)
+    if out["tls_ms"] is not None:
+        sc += max(0, 35 - min(out["tls_ms"], 1400) / 40)
+    elif sec in ("tls", "reality") and out["tls_ms"] is None:
+        sc -= 25
+    if out.get("path_ms") is not None:
+        sc += 10
+    if out["core_ok"] is True:
+        sc += 25
+    elif out["core_ok"] is False:
+        sc -= 30
+    out["score"] = round(max(0.0, sc), 1)
+    return out
+
+
+def test_all(max_workers=8, save=True):
+    """تست کامل همه‌ی لینک‌ها (موازی و محدود)"""
+    from concurrent.futures import ThreadPoolExecutor
+    items = load_links()
+    if not items:
+        return {"ok": True, "results": [], "count": 0}
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        results = list(ex.map(test_link, items))
+    by_id = {r["id"]: r for r in results}
+    if save:
+        for i in items:
+            r = by_id.get(i["id"])
+            if not r:
+                continue
+            i["test"] = r
+            i["ping_ms"] = r["tcp_ms"]
+            i["ping_status"] = "ok" if r["tcp_ms"] is not None else "fail"
+            i["score"] = r["score"]
+        save_links(items)
+    results.sort(key=lambda r: -r.get("score", 0))
+    return {"ok": True, "results": results, "count": len(results),
+            "alive": sum(1 for r in results if r["tcp_ms"] is not None),
+            "core_ok": sum(1 for r in results if r.get("core_ok"))}
+
+
+def best_links(limit=5, require_core=True):
+    """بهترین لینک‌ها بر اساس آخرین تست (برای پیشنهاد در پنل)"""
+    items = [i for i in load_links() if i.get("score")]
+    if require_core:
+        items = [i for i in items if (i.get("test") or {}).get("core_ok") is not False]
+    items.sort(key=lambda i: -float(i.get("score") or 0))
+    return [{"id": i.get("id"), "name": i.get("name"), "host": i.get("host"),
+             "port": i.get("port"), "protocol": i.get("protocol"),
+             "score": i.get("score"), "tcp_ms": i.get("ping_ms")}
+            for i in items[:limit]]
+
+
 def ping_all(max_workers=12):
     """پینگ همه لینک‌ها به‌صورت موازی"""
     from concurrent.futures import ThreadPoolExecutor

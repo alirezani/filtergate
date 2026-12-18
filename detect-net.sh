@@ -92,7 +92,7 @@ done
 
 head2 "کارت‌های شبکه"
 say "  کارت‌های فیزیکی:"
-if [[ 0 -eq 0 ]]; then
+if [[ -z "$PHYS" ]]; then
     say "    (هیچ کارت فیزیکی پیدا نشد)"
 else
     for i in $PHYS; do
@@ -111,7 +111,7 @@ if [[ -n "$VIRT" ]]; then
     say "  کارت‌های مجازی (نادیده گرفته می‌شوند): $VIRT"
 fi
 
-if [[ 0 -eq 0 ]]; then
+if [[ -z "$PHYS" ]]; then
     say ""
     say "✗ کارت شبکه فیزیکی پیدا نشد — این ماشین برای روتر مناسب نیست"
     exit 1
@@ -289,6 +289,8 @@ if [[ $APPLY -eq 1 ]]; then
     set_var LAN_NET "$LAN_NET" "$CFG"
     set_var DNS_UPSTREAM_1 "$DNS1" "$CFG"
     set_var DNS_UPSTREAM_2 "$DNS2" "$CFG"
+    # DHCP سرور روی LAN (از پنل هم قابل تغییر است)
+    grep -qE "^LAN_DHCP=" "$CFG" || echo "LAN_DHCP=1" >> "$CFG"
 
     say ""
     say "✓ نوشته شد در: $CFG"

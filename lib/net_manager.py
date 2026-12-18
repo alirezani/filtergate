@@ -62,6 +62,92 @@ def _read(path, default=""):
     except Exception:
         return default
 
+NETIF_STATE = f"{BASE}/net_interfaces.json"
+
+
+def _carrier(name):
+    """آیا کابل وصل است؟ (carrier=1)"""
+    return _read(f"/sys/class/net/{name}/carrier", "") == "1"
+
+
+def _driver(name):
+    """درایور کارت (برای تشخیص کارت جدید/تغییر سخت‌افزار)"""
+    try:
+        link = os.path.realpath(f"/sys/class/net/{name}/device/driver")
+        return os.path.basename(link) if link and link != "/" else ""
+    except Exception:
+        return ""
+
+
+def _extras(name):
+    """اطلاعات تکمیلی کارت: MTU، درایور، کابل، سرعت، duplex، آمار خطا"""
+    out = {"carrier": _carrier(name), "driver": _driver(name)}
+    sp = _read(f"/sys/class/net/{name}/speed", "")
+    out["speed"] = sp if sp not in ("-1", "") else ""
+    out["duplex"] = _read(f"/sys/class/net/{name}/duplex", "")
+    for k in ("rx_errors", "tx_errors", "rx_dropped", "tx_dropped"):
+        out[k] = int(_read(f"/sys/class/net/{name}/statistics/{k}", "0") or 0)
+    try:
+        with open(f"/sys/class/net/{name}/mtu") as f:
+            out["mtu"] = int(f.read().strip())
+    except Exception:
+        out["mtu"] = 0
+    # وضعیت wireless
+    if os.path.isdir(f"/sys/class/net/{name}/wireless") or \
+       os.path.isdir(f"/sys/class/net/{name}/phy80211"):
+        out["wireless"] = True
+    return out
+
+
+def interface_changes():
+    """مقایسه کارت‌های فعلی با آخرین وضعیت ذخیره‌شده.
+    برمی‌گرداند: جدید / حذف‌شده / برگشته (کارتی که قبلاً قطع بود و حالا وصل است)."""
+    cur = list_interfaces()
+    prev = read_json(NETIF_STATE, {"interfaces": {}, "checked": 0})
+    prev_map = prev.get("interfaces") or {}
+    cur_map = {i["name"]: {"mac": i.get("mac", ""), "type": i.get("type", ""),
+                           "present": True} for i in cur}
+    added, removed, changed = [], [], []
+    for name, info in cur_map.items():
+        if name == "lo":
+            continue
+        if name not in prev_map:
+            added.append({"name": name, "type": info["type"], "mac": info["mac"]})
+        elif (prev_map[name].get("mac") or "") != (info["mac"] or ""):
+            changed.append({"name": name, "old_mac": prev_map[name].get("mac", ""),
+                            "new_mac": info["mac"]})
+    for name, info in prev_map.items():
+        if name not in cur_map and name != "lo":
+            removed.append({"name": name, "mac": info.get("mac", ""),
+                            "type": info.get("type", "")})
+    return {"added": added, "removed": removed, "changed": changed,
+            "checked": prev.get("checked", 0), "now": len(cur_map)}
+
+
+def save_interface_state():
+    cur = list_interfaces()
+    data = {"interfaces": {i["name"]: {"mac": i.get("mac", ""), "type": i.get("type", ""),
+                                       "present": True}
+                           for i in cur if i["name"] != "lo"},
+            "checked": int(time.time())}
+    write_json(NETIF_STATE, data)
+    return data
+
+
+def detect_and_assign(write_cfg=True):
+    """کارت‌های شبکه را خودکار تشخیص می‌دهد و WAN/LAN/Wi-Fi را در config.env می‌نویسد.
+    اگر کارت جدیدی اضافه شده باشد، آن را هم گزارش می‌کند."""
+    changes = interface_changes()
+    r = run(["/opt/filtergate/detect-net.sh", "--apply"], timeout=60, sudo=True)
+    log(f"detect-net rc={r.returncode} added={[a['name'] for a in changes['added']]}")
+    save_interface_state()
+    return {"ok": r.returncode == 0,
+            "msg": "کارت‌های شبکه دوباره تشخیص داده شد" if r.returncode == 0
+                   else ((r.stderr or r.stdout or "خطا")[-300:]),
+            "changes": changes,
+            "output": ((r.stdout or "") + (r.stderr or ""))[-800:]}
+
+
 def list_interfaces():
     """
     همه کارت‌های شبکه فیزیکی و مجازی، با نوع، وضعیت، IP، MAC و سرعت.
@@ -116,16 +202,22 @@ def list_interfaces():
         rx = int(_read(f"/sys/class/net/{name}/statistics/rx_bytes", "0") or 0)
         tx = int(_read(f"/sys/class/net/{name}/statistics/tx_bytes", "0") or 0)
 
+        ex = _extras(name) if name != "lo" else {}
         out.append({
             "name": name,
             "type": itype,
             "state": state,
             "mac": mac,
-            "mtu": mtu,
+            "mtu": mtu or ex.get("mtu", 0),
             "ip": ip4,
             "speed": speed,
             "rx": rx,
             "tx": tx,
+            "carrier": ex.get("carrier", False),
+            "driver": ex.get("driver", ""),
+            "duplex": ex.get("duplex", ""),
+            "errors": {k: ex.get(k, 0) for k in
+                       ("rx_errors", "tx_errors", "rx_dropped", "tx_dropped")},
         })
 
     # نام‌های سفارشی
@@ -154,9 +246,16 @@ def load_network():
         "aliases": {},        # {ifname: نام نمایشی}
         "roles": {},          # {ifname: wan|lan|wifi|none}
         "wan":  {"mode": "auto", "ip": "", "gw": "", "dns": ["", ""]},
-        "lan":  {"mode": "static", "ip": "192.168.10.1", "netmask": "24", "dhcp": True,
-                 "dns": ["", ""], "range_start": "192.168.10.100",
-                 "range_end": "192.168.10.200"},
+        "lan":  {"mode": "static", "ip": "192.168.10.1", "netmask": "24",
+                 "dhcp": {"enabled": True, "start": "192.168.10.100",
+                          "end": "192.168.10.200", "lease": "12h",
+                          "gateway": "", "dns": "", "domain": "filtergate.lan",
+                          "reserved": {}},
+                 "dns": ["", ""]},
+        "wifi_dhcp": {"enabled": True, "start": "192.168.10.100",
+                      "end": "192.168.10.200", "lease": "12h",
+                      "gateway": "", "dns": "", "domain": "filtergate.lan",
+                      "reserved": {}},
     })
 
 def save_network(data):
@@ -438,6 +537,304 @@ AP_DEFAULT = f"{BASE}/hostapd.default"
 AP_IFACE_FILE = f"{BASE}/ap_iface"
 
 
+# ============================================================
+#  DNS پیشنهادی (با سنجش واقعی تأخیر)
+# ============================================================
+DNS_PRESETS = [
+    {"id": "cloudflare",  "name": "Cloudflare",       "ip": "1.1.1.1",        "ip2": "1.0.0.1",
+     "note": "سریع‌ترین و بدون فیلتر در بیشتر نقاط"},
+    {"id": "google",      "name": "Google",           "ip": "8.8.8.8",        "ip2": "8.8.4.4",
+     "note": "پایدار و جهانی"},
+    {"id": "quad9",       "name": "Quad9",            "ip": "9.9.9.9",        "ip2": "149.112.112.112",
+     "note": "با فیلتر بدافزار"},
+    {"id": "adguard",     "name": "AdGuard",          "ip": "94.140.14.14",   "ip2": "94.140.15.15",
+     "note": "حذف تبلیغات"},
+    {"id": "opendns",     "name": "OpenDNS",          "ip": "208.67.222.222", "ip2": "208.67.220.220",
+     "note": "خانوادگی/کنترل والدین"},
+    {"id": "shecan",      "name": "Shecan (ایران)",   "ip": "178.22.122.100", "ip2": "185.51.200.2",
+     "note": "داخلی — برای سایت‌های ایرانی سریع"},
+    {"id": "begzar",      "name": "Begzar (ایران)",   "ip": "185.55.226.26",  "ip2": "185.55.225.25",
+     "note": "داخلی"},
+    {"id": "electro",     "name": "Electro (ایران)",  "ip": "78.157.42.100",  "ip2": "78.157.42.101",
+     "note": "داخلی"},
+    {"id": "radar",       "name": "Radar (ایران)",    "ip": "10.202.10.10",   "ip2": "10.202.10.11",
+     "note": "داخلی"},
+]
+
+
+def _dns_ping(ip, timeout=2.0):
+    """تأخیر واقعی DNS: زمان پاسخ به یک پرس‌وجوی DNS (UDP) + TCP:53"""
+    import socket, struct, time as _t
+    # پرس‌وجوی DNS برای example.com (type A)
+    q = (b"\xab\xcd" + b"\x01\x00" + b"\x00\x01" + b"\x00\x00" +
+         b"\x00\x00" + b"\x00\x00" + b"\x07example\x03com\x00" +
+         b"\x00\x01" + b"\x00\x01")
+    best = None
+    for _ in range(2):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(timeout)
+            t0 = _t.time()
+            s.sendto(q, (ip, 53))
+            data, _addr = s.recvfrom(512)
+            ms = round((_t.time() - t0) * 1000, 1)
+            s.close()
+            if data:
+                best = ms if best is None else min(best, ms)
+        except Exception:
+            try:
+                s.close()
+            except Exception:
+                pass
+    # اگر UDP بسته بود، TCP:53
+    tcp_ms = None
+    try:
+        t0 = _t.time()
+        s = socket.create_connection((ip, 53), timeout)
+        s.close()
+        tcp_ms = round((_t.time() - t0) * 1000, 1)
+    except Exception:
+        pass
+    return best, tcp_ms
+
+
+def dns_benchmark(extra=None, timeout=2.0):
+    """سنجش همه DNSهای پیشنهادی (+ آدرس‌های دلخواه) و مرتب‌سازی"""
+    from concurrent.futures import ThreadPoolExecutor
+    items = list(DNS_PRESETS)
+    for ip in (extra or []):
+        ip = (ip or "").strip()
+        if ip and not any(p["ip"] == ip for p in items):
+            items.append({"id": "custom:" + ip, "name": ip, "ip": ip, "ip2": "",
+                          "note": "دلخواه"})
+
+    def job(p):
+        ms, tcp_ms = _dns_ping(p["ip"], timeout)
+        return {"id": p["id"], "name": p["name"], "ip": p["ip"], "ip2": p["ip2"],
+                "note": p["note"], "dns_ms": ms, "tcp_ms": tcp_ms,
+                "ok": ms is not None or tcp_ms is not None}
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        res = list(ex.map(job, items))
+    res.sort(key=lambda r: (r["dns_ms"] is None, r["dns_ms"] or 9999))
+    log("dns benchmark: " + ", ".join(f"{r['ip']}={r['dns_ms']}" for r in res))
+    return {"ok": True, "results": res,
+            "best": next((r for r in res if r["ok"]), None)}
+
+
+# ============================================================
+#  DHCP Server (dnsmasq) — LAN و Wi-Fi
+# ============================================================
+DNSMASQ_LAN  = "/etc/dnsmasq.d/filtergate-lan.conf"
+DNSMASQ_AP   = "/etc/dnsmasq.d/filtergate-ap.conf"
+DNSMASQ_MAIN = "/etc/dnsmasq.d/filtergate.conf"
+
+
+def _lease_ok(v):
+    """اعتبارسنجی مدت اجاره: 12h / 30m / 1d / 3600"""
+    v = (v or "12h").strip().lower()
+    if re.fullmatch(r"\d+[smhdw]?", v):
+        return v
+    return "12h"
+
+
+def _ip_in_subnet(ip, lan_ip, prefix):
+    try:
+        net = ipaddress.ip_network(f"{lan_ip}/{prefix}", strict=False)
+        return ipaddress.ip_address(ip) in net
+    except Exception:
+        return False
+
+
+def _mask_to_prefix(netmask, default=24):
+    """«255.255.255.0» یا «24» → 24"""
+    try:
+        v = str(netmask or "").strip()
+        if not v:
+            return default
+        if "." in v:
+            return sum(bin(int(x)).count("1") for x in v.split("."))
+        return int(v)
+    except Exception:
+        return default
+
+
+def dhcp_status():
+    """وضعیت DHCP سرور برای LAN و Wi-Fi"""
+    cfg = load_network()
+    lan = cfg.get("lan", {}) or {}
+    lan_ip = lan.get("ip") or "192.168.10.1"
+    prefix = lan.get("netmask") or "24"
+    prefix = _mask_to_prefix(prefix)
+    lan_dhcp = lan.get("dhcp") or {}
+    wifi_dhcp = cfg.get("wifi_dhcp") or {}
+    # آیا dnsmasq بالاست؟
+    r = run(["systemctl", "is-active", "dnsmasq"], timeout=8)
+    dns_active = r.stdout.strip() == "active"
+    # آیا dhcp-range در کانفیگ‌ها هست؟
+    lan_conf = _read(DNSMASQ_LAN, "")
+    ap_conf = _read(DNSMASQ_AP, "")
+    # اجاره‌های فعال
+    leases = []
+    try:
+        for line in open("/var/lib/misc/dnsmasq.leases", encoding="utf-8"):
+            parts = line.split()
+            if len(parts) >= 4:
+                leases.append({"expires": parts[0], "mac": parts[1],
+                               "ip": parts[2], "name": parts[3] or "—"})
+    except Exception:
+        pass
+    return {
+        "lan": {"iface": lan.get("iface", ""), "ip": lan_ip, "prefix": prefix,
+                "enabled": bool(lan_dhcp.get("enabled")),
+                "start": lan_dhcp.get("start", ""), "end": lan_dhcp.get("end", ""),
+                "lease": lan_dhcp.get("lease", "12h"),
+                "gateway": lan_dhcp.get("gateway") or lan_ip,
+                "dns": lan_dhcp.get("dns") or lan_ip,
+                "domain": lan_dhcp.get("domain", "filtergate.lan"),
+                "reserved": lan_dhcp.get("reserved") or {},
+                "applied": "dhcp-range" in lan_conf},
+        "wifi": {"iface": (_read(AP_IFACE_FILE, "") or "").strip(),
+                 "enabled": bool(wifi_dhcp.get("enabled")),
+                 "start": wifi_dhcp.get("start", ""), "end": wifi_dhcp.get("end", ""),
+                 "lease": wifi_dhcp.get("lease", "12h"),
+                 "gateway": wifi_dhcp.get("gateway") or lan_ip,
+                 "dns": wifi_dhcp.get("dns") or lan_ip,
+                 "domain": wifi_dhcp.get("domain", "filtergate.lan"),
+                 "reserved": wifi_dhcp.get("reserved") or {},
+                 "applied": "dhcp-range" in ap_conf},
+        "dnsmasq_active": dns_active,
+        "leases": leases,
+        "lease_count": len(leases),
+    }
+
+
+def _dhcp_conf_lines(block, lan_ip, domain):
+    """خطوط dhcp-range/dhcp-option برای یک بخش"""
+    if not block.get("enabled"):
+        return ["# DHCP خاموش است (از پنل فعال کنید)"]
+    start = (block.get("start") or "").strip()
+    end = (block.get("end") or "").strip()
+    if not start or not end:
+        base = lan_ip.rsplit(".", 1)[0]
+        start = start or f"{base}.100"
+        end = end or f"{base}.200"
+    lease = _lease_ok(block.get("lease"))
+    gw = (block.get("gateway") or lan_ip).strip()
+    dns = (block.get("dns") or lan_ip).strip()
+    out = [f"dhcp-range={start},{end},{lease}",
+           f"dhcp-option=3,{gw}",          # gateway
+           f"dhcp-option=6,{dns}"]         # dns
+    if domain:
+        out += [f"domain={domain}", "dhcp-option=15," + domain]
+    # رزرو IP برای MAC
+    for mac, ip in (block.get("reserved") or {}).items():
+        if re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac or "") and ip:
+            out.append(f"dhcp-host={mac},{ip}")
+    out.append("dhcp-authoritative")
+    return out
+
+
+def apply_dhcp(target="both"):
+    """نوشتن کانفیگ dnsmasq برای DHCP سرور LAN/Wi-Fi و ری‌استارت آن"""
+    cfg = load_network()
+    lan = cfg.get("lan", {}) or {}
+    lan_ip = lan.get("ip") or "192.168.10.1"
+    lan_if = lan.get("iface") or _read(f"{BASE}/lan_iface", "").strip()
+    if not lan_if:
+        # نقش‌ها را نگاه کن
+        for name, role in (cfg.get("roles") or {}).items():
+            if role == "lan":
+                lan_if = name
+                break
+    domain = (lan.get("dhcp") or {}).get("domain") or "filtergate.lan"
+    errors = []
+
+    if target in ("both", "lan"):
+        lines = ["# --- تولیدشده توسط FilterGate؛ دستی ویرایش نکنید ---"]
+        if lan_if:
+            lines.append(f"interface={lan_if}")
+        lines.append(f"listen-address={lan_ip}")
+        lines += _dhcp_conf_lines(lan.get("dhcp") or {}, lan_ip, domain)
+        ok, err = _write_root_file(DNSMASQ_LAN, "\n".join(lines) + "\n")
+        if not ok:
+            errors.append(f"LAN: {err}")
+
+    if target in ("both", "wifi"):
+        ap_if = (_read(AP_IFACE_FILE, "") or "").strip()
+        lines = ["# --- تولیدشده توسط FilterGate (اکسس‌پوینت) ---"]
+        if ap_if:
+            lines.append(f"interface={ap_if}")
+            lines.append(f"listen-address={lan_ip}")
+        lines += _dhcp_conf_lines(cfg.get("wifi_dhcp") or {}, lan_ip, domain)
+        ok, err = _write_root_file(DNSMASQ_AP, "\n".join(lines) + "\n")
+        if not ok:
+            errors.append(f"Wi-Fi: {err}")
+
+    # کانفیگ اصلی setup-net نباید dhcp-range اضافه داشته باشد (تکرار = خطا)
+    main = _read(DNSMASQ_MAIN, "")
+    if main:
+        clean = "\n".join(l for l in main.splitlines()
+                          if not l.startswith("dhcp-"))
+        if clean != main:
+            _write_root_file(DNSMASQ_MAIN, clean + "\n")
+
+    t = run(["dnsmasq", "--test"], timeout=15, sudo=True)
+    test_out = ((t.stdout or "") + (t.stderr or "")).strip()
+    r = run(["systemctl", "restart", "dnsmasq"], timeout=30, sudo=True)
+    log(f"dhcp apply target={target} rc={r.returncode} test={test_out[:120]}")
+    if r.returncode != 0:
+        return {"ok": False,
+                "msg": "ری‌استارت dnsmasq ناموفق: " + ((r.stderr or "").strip()[:200] or test_out[:200])}
+    if errors:
+        return {"ok": False, "msg": "؛ ".join(errors)}
+    return {"ok": True, "msg": "DHCP سرور اعمال شد",
+            "test": test_out[-300:], "status": dhcp_status()}
+
+
+def save_dhcp(target, data):
+    """ذخیره تنظیمات DHCP (از پنل) و اعمال"""
+    if target not in ("lan", "wifi", "both"):
+        return {"ok": False, "msg": "بخش نامعتبر"}
+    cfg = load_network()
+    lan = cfg.setdefault("lan", {})
+    lan_ip = lan.get("ip") or "192.168.10.1"
+    block = {
+        "enabled": bool(data.get("enabled")),
+        "start": (data.get("start") or "").strip(),
+        "end": (data.get("end") or "").strip(),
+        "lease": _lease_ok(data.get("lease")),
+        "gateway": (data.get("gateway") or "").strip(),
+        "dns": (data.get("dns") or "").strip(),
+        "domain": (data.get("domain") or "filtergate.lan").strip(),
+        "reserved": data.get("reserved") or {},
+    }
+    # اعتبارسنجی رنج
+    if block["enabled"]:
+        try:
+            ipaddress.ip_address(block["start"])
+            ipaddress.ip_address(block["end"])
+        except Exception:
+            return {"ok": False, "msg": "شروع/پایان رنج معتبر نیست"}
+        if ipaddress.ip_address(block["start"]) > ipaddress.ip_address(block["end"]):
+            return {"ok": False, "msg": "شروع رنج باید کوچک‌تر از پایان باشد"}
+        if not _ip_in_subnet(block["start"], lan_ip, lan.get("netmask", "24")) or \
+           not _ip_in_subnet(block["end"], lan_ip, lan.get("netmask", "24")):
+            return {"ok": False, "msg": f"رنج باید در شبکه {lan_ip} باشد"}
+    for d in (block["gateway"], block["dns"]):
+        if d:
+            try:
+                ipaddress.ip_address(d)
+            except Exception:
+                return {"ok": False, "msg": f"آدرس «{d}» معتبر نیست"}
+    if target in ("lan", "both"):
+        lan["dhcp"] = block
+    if target in ("wifi", "both"):
+        cfg["wifi_dhcp"] = block
+    save_network(cfg)
+    return apply_dhcp(target)
+
+
 def _write_root_file(path, content):
     """نوشتن فایل سیستمی که پنل (کاربر fgpanel) اجازه‌ی نوشتنش را ندارد.
     روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers)."""
@@ -500,14 +897,11 @@ def apply_ap():
     except Exception:
         pass
 
-    # dnsmasq برای DHCP کلاینت‌های AP
-    lan = load_network().get("lan", {})
-    ap_conf = [f"interface={iface}", "bind-dynamic",
-               f"dhcp-range={lan.get('range_start','192.168.10.100')},"
-               f"{lan.get('range_end','192.168.10.200')},12h"]
-    if lan.get("ip"):
-        ap_conf += [f"dhcp-option=3,{lan['ip']}", f"dhcp-option=6,{lan['ip']}"]
-    _write_root_file("/etc/dnsmasq.d/filtergate-ap.conf", "\n".join(ap_conf) + "\n")
+    # DHCP کلاینت‌های AP — از تنظیمات تب «DHCP Server» استفاده می‌کند
+    try:
+        apply_dhcp("wifi")
+    except Exception as ex:
+        log(f"dhcp wifi apply failed: {ex}")
 
     r = run(["systemctl", "restart", "hostapd"], timeout=30, sudo=True)
     run(["systemctl", "restart", "dnsmasq"], timeout=20, sudo=True)
@@ -548,6 +942,15 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
     if cmd == "list":
         print(json.dumps(interfaces_by_type(), indent=2, ensure_ascii=False))
+    elif cmd == "changes":
+        print(json.dumps(interface_changes(), indent=2, ensure_ascii=False))
+    elif cmd == "detect":
+        print(json.dumps(detect_and_assign(), indent=2, ensure_ascii=False))
+    elif cmd == "dhcp":
+        print(json.dumps(dhcp_status(), indent=2, ensure_ascii=False))
+    elif cmd == "dhcp-apply":
+        print(json.dumps(apply_dhcp(sys.argv[2] if len(sys.argv) > 2 else "both"),
+                         indent=2, ensure_ascii=False))
     elif cmd == "wifi":
         print(json.dumps({"cap": wifi_capabilities(),
                           "status": ap_status()}, indent=2, ensure_ascii=False))

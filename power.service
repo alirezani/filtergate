@@ -1,0 +1,9 @@
+[Unit]
+Description=FilterGate - اجرای زمان‌بندی‌شده ری‌استارت/خاموشی
+DefaultDependencies=no
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c '/sbin/shutdown -r now "FilterGate: reboot"'
+RemainAfterExit=no

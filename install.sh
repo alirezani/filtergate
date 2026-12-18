@@ -3,6 +3,22 @@
 #  FilterGate - نصب کامل با یک دستور
 #  sudo bash install.sh
 # ============================================================
+# ---------- خود-ترمیم CRLF ----------
+# اگر این فایل با CRLF ذخیره شده باشد، bash خطای
+# «set: -: invalid option name» می‌دهد و هیچ تابعی اجرا نمی‌شود.
+# پس این بخش باید قبل از set باشد و فقط از دستورهای ساده استفاده کند.
+_fg_cr=$(od -An -c "$0" 2>/dev/null | grep -c '\\r' || true)
+if [ "${_fg_cr:-0}" != "0" ]; then
+    _self="$(dirname "$0")/.install-lf.$$.sh"
+    sed 's/\r$//' "$0" > "$_self"
+    _dir=$(cd "$(dirname "$0")" && pwd)
+    cp "$_self" "$_dir/install.sh" 2>/dev/null || true
+    bash "$_self" "$@"
+    _rc=$?
+    rm -f "$_self"
+    exit $_rc
+fi
+
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -19,18 +35,20 @@ err()     { c_red   "  ✗ $*"; }
 [[ $EUID -eq 0 ]] || { err "این اسکریپت باید با root اجرا شود"; exit 1; }
 
 # ---------- پاک‌سازی CRLF (اگر فایل از ویندوز منتقل شده باشد) ----------
-# بدون این کار bash خطای «syntax error near unexpected token» می‌دهد و
-# config.env مقادیر را با \r می‌خواند.
-fix_crlf() {
-    local f="$1"
-    [[ -f "$f" ]] || return 0
-    grep -qU $'\r' "$f" 2>/dev/null || return 0
-    sed -i 's/\r$//' "$f" 2>/dev/null || true
-    printf "  ! CRLF پاک شد: %s\n" "$f"
+# باید قبل از هر چیز اجرا شود: با CRLF، bash خطای
+# «set: -: invalid option name» می‌دهد و به هیچ تابعی نمی‌رسد.
+# (خودِ همین فایل توسط get.sh از قبل LF می‌شود؛ اینجا برای اجرای دستی است)
+normalize() {
+    _f="$1"
+    [ -f "$_f" ] || return 0
+    if od -c "$_f" 2>/dev/null | grep -q '\\r'; then
+        sed -i 's/\r$//' "$_f" 2>/dev/null || true
+        printf "  ! CRLF پاک شد: %s\n" "$_f"
+    fi
 }
-for f in "$SRC_DIR"/*.sh "$SRC_DIR"/*.service "$SRC_DIR"/*.timer \
-         "$SRC_DIR"/*.env "$SRC_DIR"/lib/*.py "$SRC_DIR"/panel/*.py; do
-    fix_crlf "$f"
+for _f in "$SRC_DIR"/*.sh "$SRC_DIR"/*.service "$SRC_DIR"/*.timer \
+          "$SRC_DIR"/config.env "$SRC_DIR"/lib/*.py "$SRC_DIR"/panel/*.py; do
+    normalize "$_f"
 done
 
 # ---------- تشخیص توزیع ----------
@@ -90,7 +108,8 @@ cp    "$SRC_DIR/setup-net.sh"   "$DEST/setup-net.sh"
 cp    "$SRC_DIR/redsocks.conf"  /etc/redsocks.conf
 cp    "$SRC_DIR/psiphon.config" "$DEST/psiphon.config"
 cp    "$SRC_DIR/detect-net.sh"   "$DEST/detect-net.sh"
-chmod +x "$DEST/setup-net.sh"
+cp    "$SRC_DIR/power.sh"        "$DEST/power.sh"
+chmod +x "$DEST/setup-net.sh" "$DEST/detect-net.sh" "$DEST/power.sh"
 
 # ---------- tun2socks (برای عبور UDP) ----------
 step "نصب tun2socks"
@@ -288,6 +307,15 @@ fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.conf /etc/host
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.default /etc/default/hostapd
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-ap.conf /etc/dnsmasq.d/filtergate-ap.conf
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-resolv.conf /etc/resolv.conf
+# --- DDNS / مدیریت سرور / شناسایی کارت شبکه ---
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-ddns
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-ddns
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-ddns
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-ddns
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-power
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-power
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-lan.conf /etc/dnsmasq.d/filtergate-lan.conf
 # --- هسته سایفون (نصب/به‌روزرسانی از پنل) ---
 fgpanel ALL=(root) NOPASSWD: /usr/bin/install -m 755 /opt/filtergate/.tmp-psiphon /usr/local/bin/psiphon-tunnel-core
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
@@ -307,6 +335,8 @@ cp "$SRC_DIR/tun2socks.service"   /etc/systemd/system/tun2socks.service
 cp "$SRC_DIR/watchdog.service"    /etc/systemd/system/filtergate-watchdog.service
 cp "$SRC_DIR/backup.service"      /etc/systemd/system/filtergate-backup.service
 cp "$SRC_DIR/backup.timer"        /etc/systemd/system/filtergate-backup.timer
+cp "$SRC_DIR/ddns.service"        /etc/systemd/system/filtergate-ddns.service
+chmod 755 "$DEST/power.sh" 2>/dev/null || true
 systemctl daemon-reload
 
 # hostapd پیش‌فرض غیرفعال است تا در حالت کلاینت تداخل نکند
@@ -318,6 +348,8 @@ systemctl enable filtergate-panel
 systemctl enable --now filtergate-xray-update.timer
 systemctl enable --now filtergate-backup.timer
 systemctl enable filtergate-watchdog
+systemctl enable filtergate-ddns 2>/dev/null || true
+systemctl start filtergate-ddns 2>/dev/null || true
 systemctl start filtergate-panel
 
 # UDP relay (اگر tun2socks نصب شده باشد)

@@ -144,20 +144,71 @@ def openvpn_add(name, ovpn_text, username="", password=""):
 
 
 def openvpn_up(prof):
+    """بالا آوردن OpenVPN و صبر تا واقعاً اتصال برقرار شود.
+    فقط returncode کافی نیست: openvpn --daemon بلافاصله ۰ برمی‌گرداند
+    حتی اگر بعدش AUTH_FAILED بخورد. پس لاگ را می‌خوانیم."""
     pid = prof["id"]
+    logf = f"{BASE}/logs/openvpn-{pid}.log"
+    # لاگ قبلی پاک شود تا خطای قدیمی گمراه نکند
+    try:
+        os.unlink(logf)
+    except Exception:
+        pass
     cmd = ["sudo", "-n", "openvpn", "--config", prof["file"],
            "--daemon", f"fgovpn-{pid}",
-           "--log", f"{BASE}/logs/openvpn-{pid}.log",
+           "--log", logf,
            "--writepid", f"{VPNDIR}/openvpn-{pid}.pid",
-           "--dev", f"tun{pid[-2:]}" if pid[-2:].isdigit() else "tun9",
-           "--script-security", "2"]
+           "--script-security", "2",
+           "--connect-retry-max", "3"]
+    # کارت tun مجازی: با --dev tun خود openvpn شماره آزاد را می‌گیرد
+    cmd += ["--dev", "tun", "--dev-type", "tun"]
     if prof.get("auth"):
         cmd += ["--auth-user-pass", prof["auth"]]
     r = run(cmd, timeout=45)
     log(f"openvpn up {pid} rc={r.returncode} {r.stderr[:200]}")
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در اجرای OpenVPN")[-300:]}
-    return {"ok": True, "iface": prof.get("iface") or "tun*", "msg": "OpenVPN بالا آمد"}
+
+    # انتظار تا Initialization Sequence Completed (حداکثر ۳۰ ثانیه)
+    ok = False
+    err = ""
+    for _ in range(30):
+        time.sleep(1)
+        try:
+            body = open(logf, encoding="utf-8", errors="ignore").read()
+        except Exception:
+            body = ""
+        if "Initialization Sequence Completed" in body:
+            ok = True
+            break
+        for bad in ("AUTH_FAILED", "TLS Error", "Cannot resolve host", "Connection refused"):
+            if bad in body:
+                err = bad
+                break
+        if err:
+            break
+        # اگر پروسه مرد
+        pr = run(["pgrep", "-f", f"fgovpn-{pid}"], timeout=8)
+        if not pr.stdout.strip() and _ > 3:
+            err = "پروسه OpenVPN متوقف شد"
+            break
+    if ok:
+        iface = ""
+        ipr = run(["ip", "-o", "link", "show", "type", "tun"], timeout=8)
+        for line in ipr.stdout.splitlines():
+            m = re.match(r"\d+:\s+(\S+):", line)
+            if m:
+                iface = m.group(1)
+                break
+        return {"ok": True, "iface": iface or "tun+", "msg": "OpenVPN متصل شد"}
+    # شکست: پروسه را ببند
+    run(["sudo", "-n", "pkill", "-f", f"fgovpn-{pid}"], timeout=15)
+    tail = ""
+    try:
+        tail = "".join(open(logf, encoding="utf-8", errors="ignore").readlines()[-4:])
+    except Exception:
+        pass
+    return {"ok": False, "msg": (err or "اتصال OpenVPN برقرار نشد") + " | " + tail[-240:]}
 
 
 # ============================================================
@@ -399,6 +450,138 @@ def vpngate_list(limit=40, country=""):
     return {"ok": True, "servers": servers[:limit], "total": len(servers)}
 
 
+# ============================================================
+#  تست واقعی خروجی‌های VPN
+# ============================================================
+def iface_ip(iface):
+    """IP گرفته‌شده روی یک کارت (tun/wg/ppp)"""
+    r = run(["ip", "-4", "-o", "addr", "show", "dev", iface], timeout=10)
+    m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", r.stdout or "")
+    return m.group(1) if m else ""
+
+
+def iface_exists(iface):
+    return bool(iface) and run(["ip", "link", "show", iface], timeout=8).returncode == 0
+
+
+def _curl_via(iface, url="https://www.gstatic.com/generate_204", timeout=10):
+    """درخواست HTTP که از یک کارت خاص خارج شود (--interface)"""
+    try:
+        t0 = time.time()
+        r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                 "--max-time", str(timeout), "--interface", iface, url],
+                timeout=timeout + 6)
+        code = (r.stdout or "").strip()
+        return {"code": code, "ms": round((time.time() - t0) * 1000),
+                "ok": code in ("200", "204")}
+    except Exception as ex:
+        return {"code": "", "ms": None, "ok": False, "error": str(ex)[:120]}
+
+
+def iface_egress_ip(iface, timeout=10):
+    try:
+        r = run(["curl", "-s", "--max-time", str(timeout), "--interface", iface,
+                 "https://api.ipify.org"], timeout=timeout + 6)
+        return (r.stdout or "").strip()[:45]
+    except Exception:
+        return ""
+
+
+def vpn_probe(iface=None):
+    """تست زنده‌ی خروجی VPN: IP، پینگ HTTP، تأخیر، IP عمومی
+    اگر iface داده نشود، از خروجی فعال استفاده می‌کند."""
+    act = active_vpn()
+    if not iface:
+        if not act:
+            return {"ok": False, "msg": "خروجی VPN فعالی نیست"}
+        iface = act["iface"]
+    if not iface_exists(iface):
+        return {"ok": False, "msg": f"کارت {iface} وجود ندارد"}
+    ip = iface_ip(iface)
+    res = _curl_via(iface)
+    out = {"ok": res.get("ok", False), "iface": iface, "iface_ip": ip,
+           "http_code": res.get("code", ""), "http_ms": res.get("ms"),
+           "egress_ip": iface_egress_ip(iface) if res.get("ok") else "",
+           "type": (act or {}).get("type", "")}
+    if not out["ok"]:
+        out["msg"] = res.get("error") or "ترافیک از این کارت عبور نکرد"
+    return out
+
+
+def vpngate_test(server, rounds=2, timeout=4.0):
+    """تست واقعی یک سرور VPN Gate قبل از افزودن:
+    TCP به پورت OpenVPN (UDP قابل تست نیست) + HTTPS روی همان IP.
+    عدد «Ping» سایت VPN Gate قابل اعتماد نیست؛ اینجا خودمان می‌سنجیم."""
+    import socket
+    ip = server.get("ip", "")
+    out = {"ip": ip, "country": server.get("country", ""),
+           "tcp_ms": None, "http_ms": None, "ok": False, "score": 0}
+    if not ip:
+        return out
+    # پورت‌های رایج OpenVPN روی VPN Gate
+    best = None
+    for port in (443, 1194, 995, 8443, 1195, 5555):
+        for _ in range(rounds):
+            try:
+                t0 = time.time()
+                s = socket.create_connection((ip, port), timeout)
+                s.close()
+                ms = round((time.time() - t0) * 1000, 1)
+                if best is None or ms < best[1]:
+                    best = (port, ms)
+            except Exception:
+                continue
+        if best:
+            break
+    if best:
+        out["port"] = best[0]
+        out["tcp_ms"] = best[1]
+    else:
+        out["tcp_ms"] = None
+    # HTTPS روی IP (اگر 443 باز باشد)
+    try:
+        t0 = time.time()
+        r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time",
+                 str(timeout), "-k", f"https://{ip}/"], timeout=timeout + 5)
+        code = (r.stdout or "").strip()
+        if code and code != "000":
+            out["http_ms"] = round((time.time() - t0) * 1000)
+    except Exception:
+        pass
+    sc = 0.0
+    if out["tcp_ms"] is not None:
+        sc += max(0, 60 - min(out["tcp_ms"], 1200) / 20)
+    if out["http_ms"] is not None:
+        sc += max(0, 25 - min(out["http_ms"], 2000) / 80)
+    try:
+        sc += min(15.0, int(server.get("score", 0)) / 100000)
+    except Exception:
+        pass
+    out["score"] = round(max(0.0, sc), 1)
+    out["ok"] = out["tcp_ms"] is not None
+    return out
+
+
+def vpngate_best(limit=20, workers=10):
+    """بهترین سرورهای VPN Gate بر اساس تست واقعی (نه عدد سایت)"""
+    lst = vpngate_list(limit=limit)
+    if not lst.get("ok"):
+        return lst
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        tested = list(ex.map(vpngate_test, lst["servers"]))
+    by_ip = {t["ip"]: t for t in tested}
+    for sv in lst["servers"]:
+        t = by_ip.get(sv["ip"], {})
+        sv["test"] = t
+        sv["tcp_ms"] = t.get("tcp_ms")
+        sv["score_real"] = t.get("score", 0)
+    lst["servers"].sort(key=lambda x: -x.get("score_real", 0))
+    lst["tested"] = len(tested)
+    lst["alive"] = sum(1 for t in tested if t.get("ok"))
+    return lst
+
+
 def vpngate_add(name, server):
     """ساخت پروفایل OpenVPN از یک سرور VPN Gate"""
     import base64
@@ -492,11 +675,18 @@ def vpn_status():
         p.pop("password", None)
         p.pop("psk", None)
         p["active"] = bool(act and (act["type"] == p.get("type")))
+    live = {}
+    if act:
+        try:
+            live = vpn_probe(act.get("iface"))
+        except Exception:
+            live = {}
     return {
         "types": [{"id": t["id"], "name": t["name"], "desc": t["desc"],
                    "installed": installed(t["id"])} for t in VPN_TYPES],
         "profiles": items,
         "active": act,
+        "live": live,
         "count": len(items),
     }
 

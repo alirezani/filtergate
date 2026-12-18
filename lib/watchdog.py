@@ -44,9 +44,24 @@ def main():
     print(f"watchdog started, interval={interval}s", flush=True)
 
     core_down_streak = 0
+    last_egress = 0.0
+
+    # نمونه‌گیری دوره‌ای کیفیت خروجی برای گراف داشبورد
+    try:
+        import egress
+    except Exception:
+        egress = None
 
     while True:
         try:
+            # هر ۵ دقیقه یک نمونه از کیفیت خروجی (v2ray/vpn) ثبت شود
+            if egress is not None and (time.time() - last_egress) > 300:
+                try:
+                    egress.sample_all(speed=False)
+                except Exception as ex:
+                    print(f"egress sample failed: {ex}", flush=True)
+                last_egress = time.time()
+
             r = xm.fallback_tick()
             action = r.get("action")
 

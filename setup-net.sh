@@ -138,13 +138,16 @@ iptables -t nat -N FG_PREROUTING
 iptables -t mangle -N FG_PREROUTING
 
 # ---------- redsocks فقط روی لوکال گوش دهد (نه روی WAN) ----------
-# بدون این قاعده، هر کسی از اینترنت می‌توانست از پورت 12345 به‌عنوان
-# پروکسی باز استفاده کند.
+# نکته‌ی مهم: ترافیک کلاینت‌ها بعد از REDIRECT هم به INPUT می‌رسد و مقصدش
+# پورت redsocks است. اگر اینجا بدون استثنا DROP بگذاریم، اینترنت همه‌ی
+# کلاینت‌ها قطع می‌شود. پس اول رابط‌های کلاینت ACCEPT و بعد WAN DROP می‌شود.
 iptables -N FG_INPUT 2>/dev/null || true
 iptables -F FG_INPUT 2>/dev/null || true
-iptables -A FG_INPUT -i lo -j RETURN
+iptables -A FG_INPUT -i lo -j ACCEPT
+for iif in $LAN_IFS; do
+    iptables -A FG_INPUT -i "$iif" -j ACCEPT
+done
 iptables -A FG_INPUT -i "$WAN_IF" -p tcp --dport "$REDSOCKS_PORT" -j DROP
-iptables -A FG_INPUT -p tcp --dport "$REDSOCKS_PORT" -j DROP
 if ! iptables -C INPUT -j FG_INPUT 2>/dev/null; then
     iptables -A INPUT -j FG_INPUT
 fi
@@ -267,8 +270,13 @@ log-queries
 log-facility=$LOGDIR/dnsmasq.log
 EOF
 
-# DHCP روی کارت LAN (اگر فایل اکسس‌پوینت قبلاً dhcp-range ساخته باشد، تکرار نمی‌کنیم)
-if ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-ap.conf 2>/dev/null; then
+# ---------- DHCP سرور ----------
+# dhcp-range را پنل در filtergate-lan.conf / filtergate-ap.conf می‌نویسد
+# (تب «کارت‌های شبکه» → DHCP Server). اینجا فقط اگر هیچ‌کدام نبود، یک
+# رنج پیش‌فرض می‌گذاریم تا کلاینت‌ها بدون تنظیم دستی IP بگیرند.
+# نکته: dhcp-range تکراری در دو فایل، dnsmasq را با خطا از کار می‌اندازد.
+if ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-lan.conf 2>/dev/null \
+   && ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-ap.conf 2>/dev/null; then
     base="${LAN_IP%.*}"
     cat >> /etc/dnsmasq.d/filtergate.conf <<EOF
 dhcp-range=${base}.100,${base}.200,12h
@@ -276,6 +284,7 @@ dhcp-option=3,$LAN_IP
 dhcp-option=6,$LAN_IP
 dhcp-authoritative
 EOF
+    log "DHCP پیش‌فرض روی $LAN_IF (${base}.100-${base}.200)"
 fi
 
 if ! dnsmasq --test >/dev/null 2>&1; then
