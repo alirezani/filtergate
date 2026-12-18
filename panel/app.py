@@ -159,10 +159,14 @@ def net_required(f):
 #  auth
 # ============================================================
 def _client_ip():
-    xf = request.headers.get("X-Forwarded-For", "")
-    if xf:
-        return xf.split(",")[0].strip()
-    return request.remote_addr or "0.0.0.0"
+    # X-Forwarded-For فقط اگر از پروکسی معتبر (لوکال) آمده باشد پذیرفته می‌شود؛
+    # وگرنه هر کسی با یک هدر جعلی قفل ورود را دور می‌زد.
+    peer = request.remote_addr or "0.0.0.0"
+    if peer in ("127.0.0.1", "::1"):
+        xf = request.headers.get("X-Forwarded-For", "")
+        if xf:
+            return xf.split(",")[0].strip()
+    return peer
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -542,7 +546,20 @@ def api_traffic():
 @login_required
 @core_required
 def api_core_status():
-    return jsonify(xm.status())
+    st = xm.status()
+    try:
+        st["assets_ready"] = xm.assets_ready()
+    except Exception:
+        st["assets_ready"] = None
+    return jsonify(st)
+
+@app.route("/api/core/geodata", methods=["POST"])
+@login_required
+@core_required
+def api_core_geodata():
+    """دانلود/بازسازی geoip.dat و geosite.dat — خطای
+    «failed to open geoip.dat» با همین رفع می‌شود."""
+    return jsonify(xm.ensure_geodata(force=True))
 
 @app.route("/api/core/update", methods=["POST"])
 @login_required

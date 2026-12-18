@@ -25,6 +25,18 @@ err()     { c_red   "  ✗ $*"; }
 
 [[ $EUID -eq 0 ]] || { err "این اسکریپت باید با root اجرا شود:  sudo bash get.sh"; exit 1; }
 
+# اگر این فایل با CRLF ذخیره شده باشد، bash خودش خطای سینتکس می‌دهد؛
+# برای اطمینان، خودمان را دوباره از یک نسخه‌ی LF اجرا می‌کنیم.
+if grep -qU $'\r' "$0" 2>/dev/null; then
+    _self=$(mktemp)
+    sed 's/\r$//' "$0" > "$_self"
+    chmod +x "$_self"
+    bash "$_self" "$@"
+    _rc=$?
+    rm -f "$_self"
+    exit $_rc
+fi
+
 # ---------- ابزارهای لازم ----------
 need() {
     command -v "$1" >/dev/null 2>&1 && return 0
@@ -62,5 +74,10 @@ ok "باز شد"
 
 # ---------- اجرا ----------
 step "شروع نصب"
+# اطمینان از LF بودن اسکریپت‌ها (اگر بسته از ویندوز ساخته شده باشد)
+for f in "$SRC"/*.sh "$SRC"/*.service "$SRC"/*.timer "$SRC"/config.env \
+         "$SRC"/lib/*.py "$SRC"/panel/*.py; do
+    [[ -f "$f" ]] && sed -i 's/\r$//' "$f" 2>/dev/null || true
+done
 chmod +x "$SRC/install.sh" "$SRC/setup-net.sh" "$SRC/detect-net.sh" 2>/dev/null || true
 bash "$SRC/install.sh"

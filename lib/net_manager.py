@@ -212,13 +212,9 @@ def set_ip(ifname, mode, ip="", netmask="24", gw="", dns=None, auto_dns=True):
 
     if dns and not auto_dns:
         dns = [d for d in dns if d]
-        try:
-            with open("/etc/resolv.conf", "w") as f:
-                f.write("# managed by FilterGate\n")
-                for d in dns:
-                    f.write(f"nameserver {d}\n")
-        except Exception:
-            pass
+        _write_root_file("/etc/resolv.conf",
+                         "# managed by FilterGate\n" +
+                         "".join(f"nameserver {d}\n" for d in dns))
 
     ok = r1.returncode == 0
     log(f"static {ifname} {ip}/{netmask} gw={gw} dns={dns}")
@@ -228,14 +224,11 @@ def apply_dns(dns, ifname=""):
     dns = [d for d in (dns or []) if d]
     if not dns:
         return {"ok": False, "msg": "DNS لازم است"}
-    try:
-        with open("/etc/resolv.conf", "w") as f:
-            f.write("# managed by FilterGate\n")
-            for d in dns:
-                f.write(f"nameserver {d}\n")
-        return {"ok": True, "msg": "DNS اعمال شد"}
-    except Exception as ex:
-        return {"ok": False, "msg": str(ex)}
+    ok, err = _write_root_file("/etc/resolv.conf",
+                               "# managed by FilterGate\n" +
+                               "".join(f"nameserver {d}\n" for d in dns))
+    return ({"ok": True, "msg": "DNS اعمال شد"} if ok
+            else {"ok": False, "msg": f"نوشتن /etc/resolv.conf ناموفق: {err}"})
 
 # ============================================================
 #  Wi-Fi و اکسس‌پوینت
@@ -440,31 +433,81 @@ def generate_hostapd_conf():
 
     return iface, "\n".join(lines) + "\n"
 
+AP_CONF = f"{BASE}/hostapd.conf"
+AP_DEFAULT = f"{BASE}/hostapd.default"
+AP_IFACE_FILE = f"{BASE}/ap_iface"
+
+
+def _write_root_file(path, content):
+    """نوشتن فایل سیستمی که پنل (کاربر fgpanel) اجازه‌ی نوشتنش را ندارد.
+    روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers)."""
+    tmp = f"{BASE}/.tmp-{os.path.basename(path)}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+    except Exception as ex:
+        return False, f"نوشتن موقت ناموفق: {ex}"
+    r = run(["cp", tmp, path], sudo=True)
+    try:
+        os.unlink(tmp)
+    except Exception:
+        pass
+    if r.returncode != 0:
+        return False, (r.stderr or "").strip()[:200] or "cp ناموفق"
+    return True, ""
+
+
+def _ensure_lan_ip(iface):
+    """اگر کارت اکسس‌پوینت همان کارت LAN نباشد، به آن هم IP درگاه می‌دهیم
+    تا کلاینت‌های وای‌فای بتوانند DHCP/DNS بگیرند و ترافیکشان از پروکسی برود."""
+    lan = load_network().get("lan", {})
+    ip = lan.get("ip") or "192.168.10.1"
+    prefix = lan.get("prefix") or (lan.get("netmask") and
+                                   sum(bin(int(x)).count("1")
+                                       for x in lan["netmask"].split(".")) or 24)
+    try:
+        run(["ip", "addr", "replace", f"{ip}/{prefix}", "dev", iface], sudo=True)
+        run(["ip", "link", "set", iface, "up"], sudo=True)
+    except Exception:
+        pass
+
+
 def apply_ap():
     """نوشتن hostapd.conf و ری‌استارت سرویس اکسس‌پوینت"""
     iface, conf = generate_hostapd_conf()
-    try:
-        with open("/etc/hostapd/filtergate.conf", "w") as f:
-            f.write(conf)
-        with open("/etc/default/hostapd", "w") as f:
-            f.write('DAEMON_CONF="/etc/hostapd/filtergate.conf"\n')
-    except Exception as ex:
-        return {"ok": False, "msg": str(ex)}
 
-    # dnsmasq برای DHCP کلاینت‌های AP
-    w = load_wifi()
-    lan = load_network().get("lan", {})
+    ok, err = _write_root_file("/etc/hostapd/filtergate.conf", conf)
+    if not ok:
+        return {"ok": False, "msg": f"نوشتن /etc/hostapd/filtergate.conf ناموفق: {err}"}
+
+    ok, err = _write_root_file("/etc/default/hostapd",
+                               'DAEMON_CONF="/etc/hostapd/filtergate.conf"\n')
+    if not ok:
+        return {"ok": False, "msg": f"نوشتن /etc/default/hostapd ناموفق: {err}"}
     try:
-        with open("/etc/dnsmasq.d/filtergate-ap.conf", "w") as f:
-            f.write(f"interface={iface}\n")
-            f.write("bind-dynamic\n")
-            f.write(f"dhcp-range={lan.get('range_start','192.168.10.100')},"
-                    f"{lan.get('range_end','192.168.10.200')},12h\n")
-            if lan.get("ip"):
-                f.write(f"dhcp-option=3,{lan['ip']}\n")
-                f.write(f"dhcp-option=6,{lan['ip']}\n")
+        with open(AP_IFACE_FILE, "w") as f:
+            f.write(iface)
     except Exception:
         pass
+
+    lan_if = load_network().get("lan", {}).get("iface", "")
+    if iface != lan_if:
+        _ensure_lan_ip(iface)
+
+    # قواعد iptables باید کارت اکسس‌پوینت را هم پوشش دهند
+    try:
+        run(["/opt/filtergate/setup-net.sh"], sudo=True, timeout=90)
+    except Exception:
+        pass
+
+    # dnsmasq برای DHCP کلاینت‌های AP
+    lan = load_network().get("lan", {})
+    ap_conf = [f"interface={iface}", "bind-dynamic",
+               f"dhcp-range={lan.get('range_start','192.168.10.100')},"
+               f"{lan.get('range_end','192.168.10.200')},12h"]
+    if lan.get("ip"):
+        ap_conf += [f"dhcp-option=3,{lan['ip']}", f"dhcp-option=6,{lan['ip']}"]
+    _write_root_file("/etc/dnsmasq.d/filtergate-ap.conf", "\n".join(ap_conf) + "\n")
 
     r = run(["systemctl", "restart", "hostapd"], timeout=30, sudo=True)
     run(["systemctl", "restart", "dnsmasq"], timeout=20, sudo=True)

@@ -8,6 +8,7 @@ Before=redsocks.service
 Type=simple
 # اینترفیس مجازی برای خروج UDP
 ExecStartPre=-/sbin/ip tuntap add mode tun dev tun0
+ExecStartPre=-/sbin/ip addr replace 198.18.0.1/15 dev tun0
 ExecStartPre=-/sbin/ip link set dev tun0 up
 ExecStart=/usr/local/bin/tun2socks -device tun0 -proxy socks5://127.0.0.1:1080 -loglevel warn
 Restart=always

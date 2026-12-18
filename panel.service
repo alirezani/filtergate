@@ -1,13 +1,17 @@
 [Unit]
 Description=FilterGate Web Panel
 After=network.target filtergate-xray.service
+Wants=filtergate-xray.service
 
 [Service]
 Type=simple
 User=fgpanel
 Group=fgpanel
 WorkingDirectory=/opt/filtergate/panel
-ExecStart=/opt/filtergate/venv/bin/gunicorn -w 2 -b 0.0.0.0:8080 --timeout 60 app:app
+# گواهی self-signed در /opt/filtergate/ssl ساخته می‌شود (PANEL_HTTPS=1)
+Environment=PANEL_HOME=/opt/filtergate
+ExecStartPre=-/opt/filtergate/venv/bin/python /opt/filtergate/lib/panel_cert.py
+ExecStart=/opt/filtergate/venv/bin/gunicorn -w 2 -b 0.0.0.0:8080 --timeout 60 --certfile /opt/filtergate/ssl/panel.crt --keyfile /opt/filtergate/ssl/panel.key app:app
 Restart=always
 RestartSec=3
 

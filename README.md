@@ -35,6 +35,26 @@ curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | 
 - **تاریخچه:** نمودار روزانه/هفتگی/ماهانه در SQLite + رویدادها
 - **به‌روزرسانی پنل:** بررسی نسخه جدید از گیت‌هاب و نصب با یک کلیک
 
+### تغییرات نسخه ۱.۲.۰ (رفع باگ‌های گزارش‌شده روی سرور واقعی)
+
+| مشکل | رفع |
+|---|---|
+| CRLF در `install.sh` / `setup-net.sh` / `config.env` → `syntax error` | `.gitattributes` + پاک‌سازی خودکار CRLF در `install.sh` و `get.sh` |
+| `routing` به‌جای آبجکت آرایه بود → `cannot unmarshal array` | `_routing()` آبجکت با `domainStrategy` و `rules` می‌سازد |
+| حلقه‌ی بی‌نهایت Xray → redsocks → Xray | `sockopt.mark` روی خروجی‌های Xray + `RETURN` در `FG_OUTPUT` |
+| `failed to open geoip.dat` → هسته بالا نمی‌آمد | دانلود خودکار `geoip.dat`/`geosite.dat` + `XRAY_LOCATION_ASSET` + دکمه‌ی «رفع geoip/geosite» در پنل + قواعد `geoip:`/`geosite:` فقط وقتی فایل موجود است |
+| DNS هرگز کار نمی‌کرد (`server=tcp://` در dnsmasq + دو کانفیگ با پورت تکراری) | ورودی `dns-in` در Xray (dokodemo-door → `DNS_UPSTREAM_1`) و حذف stub قدیمی |
+| DHCP برای کلاینت‌ها نبود | `dhcp-range` روی کارت LAN در `filtergate.conf` |
+| UDP/tun2socks غلط (TPROXY به پورت SOCKS، drop شدن tun0) | سیاست مسیریابی `fwmark 0x1` → `tun0` + قواعد FORWARD برای tun |
+| پنل خطای `Permission denied: /etc/hostapd/filtergate.conf` | نوشتن فایل سیستمی با `sudo cp` (مسیرهای مشخص در sudoers) |
+| HTTPS پنل فقط در حالت `python app.py` کار می‌کرد | `gunicorn --certfile/--keyfile` + `panel_cert.py` در `ExecStartPre` |
+| `psiphon-tunnel-core` هیچ‌وقت نصب نمی‌شد | دانلود خودکار در `install.sh` + تابع `install_psiphon()` |
+| `setup-net.sh` با کارت اشتباه کل سرور را ری‌بوت/قطع می‌کرد | بررسی وجود کارت‌ها + پیام روشن به‌جای `ip link set` کورکورانه |
+| قواعد تکراری از نصب قبلی | همه‌ی قواعد داخل زنجیره‌های `FG_*` و هر بار پاک/بازسازی می‌شوند (idempotent) |
+| پورت redsocks (12345) روی WAN باز بود | `local_ip=127.0.0.1` + قاعده‌ی `INPUT` برای بستن پورت از WAN |
+| کلاینت‌های وای‌فای پروکسی نمی‌شدند | کارت اکسس‌پوینت در `LAN_IFS` و در قواعد nat/mangle/forward |
+| `X-Forwarded-For` جعلی قفل ورود را دور می‌زد | هدر فقط از پروکسی لوکال پذیرفته می‌شود |
+
 ---
 
 ## تنظیمات مهم (`config.env`)
@@ -189,7 +209,7 @@ systemctl list-timers filtergate-xray-update.timer
 
 ```
 کلاینت → LAN → iptables REDIRECT → redsocks → SOCKS5 (Xray یا سایفون) → اینترنت
-DNS    → dnsmasq (53) → stub (53053) → TCP upstream  (بدون نشتی DNS)
+DNS    → dnsmasq (53) → Xray dns-in (53053) → تونل → DNS_UPSTREAM_1  (بدون نشتی DNS)
 ```
 
 ---
@@ -200,6 +220,11 @@ DNS    → dnsmasq (53) → stub (53053) → TCP upstream  (بدون نشتی DN
 |---|---|
 | پنل باز نمی‌شود | `systemctl status filtergate-panel` و `journalctl -u filtergate-panel -n 50` |
 | اینترنت کلاینت‌ها قطع است | `systemctl status redsocks` و `ss -lntp \| grep 1080` |
+| DNS کار نمی‌کند | `dnsmasq --test` و `ss -lunp \| grep 53` و `tail /opt/filtergate/logs/dnsmasq.log` |
+| `failed to open geoip.dat` / `invalid field rule` | پنل → هسته → دکمه «رفع geoip/geosite» (یا `python lib/xray_manager.py`) |
+| خطای `cannot unmarshal array into Go struct field` | `xray.json` قدیمی است؛ از پنل یک لینک را دوباره فعال کنید |
+| `Permission denied` روی `/etc/...` | سرویس را ری‌استارت کنید تا sudoers جدید اعمال شود |
+| `setup-net.sh` خطای «کارت شبکه وجود ندارد» می‌دهد | `ip -br link` و اصلاح `WAN_IF`/`LAN_IF` در `config.env` (یا `detect-net.sh --apply`) |
 | هسته بالا نمی‌آید | `tail -50 /opt/filtergate/logs/xray.log` |
 | اکسس‌پوینت کار نمی‌کند | `systemctl status hostapd` و `iw dev` |
 | به‌روزرسانی خودکار | `tail -20 /opt/filtergate/logs/autoupdate.log` |

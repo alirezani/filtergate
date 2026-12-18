@@ -18,6 +18,21 @@ err()     { c_red   "  ✗ $*"; }
 
 [[ $EUID -eq 0 ]] || { err "این اسکریپت باید با root اجرا شود"; exit 1; }
 
+# ---------- پاک‌سازی CRLF (اگر فایل از ویندوز منتقل شده باشد) ----------
+# بدون این کار bash خطای «syntax error near unexpected token» می‌دهد و
+# config.env مقادیر را با \r می‌خواند.
+fix_crlf() {
+    local f="$1"
+    [[ -f "$f" ]] || return 0
+    grep -qU $'\r' "$f" 2>/dev/null || return 0
+    sed -i 's/\r$//' "$f" 2>/dev/null || true
+    printf "  ! CRLF پاک شد: %s\n" "$f"
+}
+for f in "$SRC_DIR"/*.sh "$SRC_DIR"/*.service "$SRC_DIR"/*.timer \
+         "$SRC_DIR"/*.env "$SRC_DIR"/lib/*.py "$SRC_DIR"/panel/*.py; do
+    fix_crlf "$f"
+done
+
 # ---------- تشخیص توزیع ----------
 step "تشخیص سیستم عامل"
 if command -v apt-get >/dev/null; then
@@ -121,6 +136,9 @@ step "ساخت کاربر fgpanel"
 if ! id -u fgpanel >/dev/null 2>&1; then
     useradd -r -s /usr/sbin/nologin fgpanel
 fi
+# فایل‌های لاگی که daemonهای دیگر (redsocks/dnsmasq) با کاربر خودشان می‌نویسند
+touch "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
+chmod 666 "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
 chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib" "$DEST/backups" "$DEST/ssl"
 chown root:fgpanel "$DEST/config.env" 2>/dev/null || true
 chmod 640 "$DEST/config.env"
@@ -158,15 +176,42 @@ if [[ ! -f "$DEST/xray.json" ]]; then
   "inbounds": [
     { "tag": "socks-in", "listen": "127.0.0.1", "port": 1080, "protocol": "socks",
       "settings": { "udp": true, "auth": "noauth" } },
-    { "tag": "http-in", "listen": "127.0.0.1", "port": 1081, "protocol": "http", "settings": {} }
+    { "tag": "http-in", "listen": "127.0.0.1", "port": 1081, "protocol": "http", "settings": {} },
+    { "tag": "dns-in", "listen": "127.0.0.1", "port": 53053, "protocol": "dokodemo-door",
+      "settings": { "address": "1.1.1.1", "port": 53, "network": "tcp,udp" } }
   ],
-  "outbounds": [ { "tag": "direct", "protocol": "freedom" } ]
+  "outbounds": [
+    { "tag": "direct", "protocol": "freedom",
+      "streamSettings": { "sockopt": { "mark": 255 } } }
+  ]
 }
 EOF
     chown root:fgpanel "$DEST/xray.json"
     chmod 640 "$DEST/xray.json"
     ok "کانفیگ اولیه xray.json ساخته شد"
 fi
+
+# ---------- geoip.dat / geosite.dat ----------
+# قواعد geoip:/geosite: بدون این فایل‌ها باعث خطای fatal در Xray می‌شوند
+step "دریافت geoip.dat / geosite.dat"
+GEO_MSG=$("$DEST/venv/bin/python" -c "
+import sys; sys.path.insert(0,'$DEST/lib')
+import xray_manager as xm
+r = xm.ensure_geodata(force=True)
+print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or 'geoip/geosite آماده است'))
+" 2>&1 | tail -1)
+chmod 644 "$DEST"/geoip.dat "$DEST"/geosite.dat 2>/dev/null || true
+ok "$GEO_MSG"
+
+# ---------- psiphon-tunnel-core ----------
+step "نصب هسته سایفون (psiphon-tunnel-core)"
+PSI_MSG=$("$DEST/venv/bin/python" -c "
+import sys; sys.path.insert(0,'$DEST/lib')
+import xray_manager as xm
+r = xm.install_psiphon()
+print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or ''))
+" 2>&1 | tail -1)
+ok "$PSI_MSG"
 
 # ---------- sudoers ----------
 step "پیکربندی sudoers محدود"
@@ -235,6 +280,17 @@ fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-panel
 fgpanel ALL=(root) NOPASSWD: /opt/filtergate/venv/bin/python /opt/filtergate/lib/backup.py *
 # --- گواهی HTTPS ---
 fgpanel ALL=(root) NOPASSWD: /usr/bin/openssl *
+fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel:fgpanel *
+fgpanel ALL=(root) NOPASSWD: /bin/chmod 600 *
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-* *
+# --- نوشتن فایل‌های سیستمی از پنل (فقط مسیرهای مشخص) ---
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.conf /etc/hostapd/filtergate.conf
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.default /etc/default/hostapd
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-ap.conf /etc/dnsmasq.d/filtergate-ap.conf
+fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-resolv.conf /etc/resolv.conf
+# --- هسته سایفون (نصب/به‌روزرسانی از پنل) ---
+fgpanel ALL=(root) NOPASSWD: /usr/bin/install -m 755 /opt/filtergate/.tmp-psiphon /usr/local/bin/psiphon-tunnel-core
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
 EOF
 chmod 440 /etc/sudoers.d/filtergate
 visudo -c -f /etc/sudoers.d/filtergate >/dev/null || { err "sudoers نامعتبر"; exit 1; }
@@ -299,7 +355,7 @@ if [[ -x /usr/local/bin/xray ]]; then
 else
     warn "Xray نصب نشده"
 fi
-systemctl is-active --quiet filtergate-panel && ok "پنل در حال اجراست" || err "پنل در حال اجرا نیست"
+systemctl is-active --quiet filtergate-panel && ok "پنل در حال اجراست" || err "پنل در حال اجرا نیست (journalctl -u filtergate-panel -n 50)"
 systemctl is-active --quiet filtergate-xray  && ok "هسته Xray در حال اجراست" || warn "هنوز خروجی انتخاب نشده (طبیعی است)"
 
 LAN_IP=$(grep -E '^LAN_IP=' "$DEST/config.env" | cut -d= -f2)
@@ -308,7 +364,12 @@ c_green "═══════════════════════�
 c_green "  ✅ نصب کامل شد"
 c_green "════════════════════════════════════════════════════"
 echo
-printf "  پنل وب:     http://%s:8080\n" "$LAN_IP"
+if grep -q '^PANEL_HTTPS=1' "$DEST/config.env" 2>/dev/null; then
+    printf "  پنل وب:     https://%s:8080   (گواهی self-signed؛ هشدار مرورگر طبیعی است)\n" "$LAN_IP"
+    printf "              http://%s:8080 هم باز است اگر سرویس HTTPS را خاموش کنید\n" "$LAN_IP"
+else
+    printf "  پنل وب:     http://%s:8080\n" "$LAN_IP"
+fi
 echo  "  نام کاربری: admin"
 if [[ -n "$ADMIN_PASS" ]]; then
     printf "  رمز ادمین:  %s\n" "$ADMIN_PASS"

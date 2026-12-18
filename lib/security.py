@@ -104,7 +104,10 @@ def ensure_cert():
     if os.path.exists(cert) and os.path.exists(key):
         return {"ok": True, "cert": cert, "key": key, "created": False}
 
-    os.makedirs(f"{BASE}/ssl", exist_ok=True)
+    try:
+        os.makedirs(f"{BASE}/ssl", exist_ok=True)
+    except Exception:
+        pass
     host = _cfg("LAN_IP", "192.168.10.1")
     domain = _cfg("PANEL_DOMAIN")
     cn = domain or host
@@ -114,9 +117,19 @@ def ensure_cert():
            "-subj", f"/CN={cn}",
            "-addext", f"subjectAltName=DNS:{cn},IP:{host},IP:127.0.0.1"]
     import subprocess
+    # پنل با کاربر fgpanel اجرا می‌شود و sudo فقط برای openssl مجاز است
+    cmd = ["sudo", "-n"] + cmd
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or "openssl ناموفق")[-200:]}
+    # کلید خصوصی باید برای کاربر پنل خواندنی باشد
+    try:
+        import subprocess as _sp
+        _sp.run(["sudo", "-n", "chown", "fgpanel:fgpanel", cert, key],
+                capture_output=True, timeout=20)
+        _sp.run(["sudo", "-n", "chmod", "600", key], capture_output=True, timeout=20)
+    except Exception:
+        pass
     try:
         os.chmod(key, 0o600)
     except Exception:

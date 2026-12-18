@@ -728,8 +728,10 @@
           <button class="primary" onclick="coreUpdate(false)">بررسی و به‌روزرسانی</button>
           <button onclick="coreUpdate(true)">نصب مجدد اجباری</button>
           <button class="ghost" onclick="coreAct('restart')">ری‌استارت</button>
+          <button class="ghost" onclick="coreGeoData()">رفع geoip/geosite</button>
         </div>
         <p class="muted" id="coreMsg" style="margin-top:12px"></p>
+        <p class="muted" id="coreGeoHint" style="margin-top:6px"></p>
       </div>
       <div class="card">
         <h2>سایفون (خروجی جایگزین)</h2>
@@ -1727,7 +1729,21 @@ async function loadCore() {
     <div class="k">خروجی فعال</div><div class="v">${esc(s.active ? s.active.name : '—')}</div>
     <div class="k">لینک‌ها</div><div class="v">${s.links}</div>
     <div class="k">ساب‌اسکرایب</div><div class="v">${s.subs}</div>
-    <div class="k">SOCKS لوکال</div><div class="v">${s.socks_up ? 'فعال' : 'غیرفعال'}</div>`;
+    <div class="k">SOCKS لوکال</div><div class="v">${s.socks_up ? 'فعال' : 'غیرفعال'}</div>
+    <div class="k">geoip/geosite</div><div class="v">${
+      s.assets_ready === false
+        ? '<span class="badge off">موجود نیست — دکمه «رفع geoip/geosite» را بزنید</span>'
+        : '✓'}</div>`;
+  $('coreGeoHint').textContent = s.assets_ready === false
+    ? 'قواعد geoip:/geosite: بدون این فایل‌ها باعث خطای fatal در Xray می‌شوند.'
+    : '';
+}
+async function coreGeoData() {
+  $('coreGeoHint').innerHTML = '<span class="spinner"></span> در حال دریافت geoip.dat و geosite.dat…';
+  const r = await api('/api/core/geodata', {method:'POST'});
+  $('coreGeoHint').textContent = r.msg || (r.ok ? 'فایل‌های geo آماده است' : 'خطا');
+  toast(r.ok ? 'فایل‌های geo آماده شد' : (r.msg || 'خطا'), !r.ok);
+  loadCore();
 }
 async function coreUpdate(force) {
   $('coreMsg').innerHTML = '<span class="spinner"></span> در حال دانلود و نصب…';

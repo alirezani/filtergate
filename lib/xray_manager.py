@@ -99,6 +99,14 @@ def install_or_update(force=False):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    try:
+        ensure_geodata()
+        for name in ("geoip.dat", "geosite.dat"):
+            if os.path.exists(f"{BASE}/{name}"):
+                os.chmod(f"{BASE}/{name}", 0o644)
+    except Exception:
+        pass
+
     return {"ok": True, "msg": f"Xray به نسخه {ver} به‌روز شد", "version": ver,
             "updated": True, "previous": cur}
 
@@ -443,19 +451,70 @@ def _cfg_get(key, default=""):
     return default
 
 
+def assets_ready():
+    """آیا geoip.dat / geosite.dat برای Xray در دسترس است؟
+    اگر نباشند، هر قاعده‌ی geoip:/geosite: باعث خطای fatal در Xray می‌شود
+    (failed to open geoip.dat) و هسته بالا نمی‌آید."""
+    return (os.path.exists(f"{BASE}/geoip.dat")
+            and os.path.exists(f"{BASE}/geosite.dat"))
+
+
+
+GEODATA_BASE = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download"
+
+
+def ensure_geodata(force=False):
+    """دانلود geoip.dat و geosite.dat به پوشه BASE اگر موجود نباشند.
+    مسیر فایل‌ها را با متغیر محیطی XRAY_LOCATION_ASSET به Xray می‌دهیم."""
+    os.makedirs(BASE, exist_ok=True)
+    result = {"ok": True, "downloaded": [], "msg": ""}
+    for name in ("geoip.dat", "geosite.dat"):
+        dst = f"{BASE}/{name}"
+        if os.path.exists(dst) and os.path.getsize(dst) > 1024 and not force:
+            continue
+        ok = False
+        for url in (f"{GEODATA_BASE}/{name}",
+                    f"https://raw.githubusercontent.com/v2fly/geoip/release/{name}"
+                    if name == "geoip.dat" else
+                    f"https://raw.githubusercontent.com/v2fly/domain-list-community/release/{name}"):
+            try:
+                blob = _http_get(url, timeout=180)
+                if len(blob) < 1024:
+                    continue
+                tmp = dst + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(blob)
+                os.replace(tmp, dst)
+                ok = True
+                result["downloaded"].append(name)
+                break
+            except Exception:
+                continue
+        if not ok:
+            result["ok"] = False
+            result["msg"] += f"{name} دانلود نشد. "
+    return result
+
 def _routing_rules():
     """قواعد مسیریابی: ایرانی مستقیم، بیت‌تورنت بلاک، بقیه از تونل"""
-    rules = [
-        {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
-        {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
-    ]
+    rules = []
+    if assets_ready():
+        rules.append({"type": "field", "ip": ["geoip:private"],
+                      "outboundTag": "direct"})
+    rules.append({"type": "field", "protocol": ["bittorrent"],
+                  "outboundTag": "block"})
 
     smart = _cfg_get("SMART_ROUTING", "1") == "1"
     if smart:
-        rules.append({"type": "field", "domain": ["geosite:category-ir",
-                                                  "regexp:.*\\.ir$"],
+        # دامنه‌ی .ir به geoip/geosite نیازی ندارد
+        rules.append({"type": "field", "domain": ["regexp:.*\\.ir$"],
                       "outboundTag": "direct"})
-        rules.append({"type": "field", "ip": ["geoip:ir"], "outboundTag": "direct"})
+        if assets_ready():
+            rules.append({"type": "field",
+                          "domain": ["geosite:category-ir"],
+                          "outboundTag": "direct"})
+            rules.append({"type": "field", "ip": ["geoip:ir"],
+                          "outboundTag": "direct"})
 
     bp = load_bypass()
     if bp.get("enabled", True) and _cfg_get("BYPASS_WHITELIST", "1") == "1":
@@ -475,9 +534,46 @@ def build_bypass_preview():
     return {"rules": _routing_rules(), "bypass": load_bypass()}
 
 
+# SO_MARK سوکت‌های خروجی Xray. setup-net.sh ترافیک دارای این مارک را از
+# REDIRECT (nat OUTPUT) مستثنی می‌کند؛ وگرنه اتصال Xray به سرور خودش دوباره
+# به redsocks → Xray برمی‌گردد و حلقه‌ی بی‌نهایت می‌شود.
+XRAY_SO_MARK  = 255
+DNS_STUB_PORT = 53053
+
+
+def _mark_outbounds(cfg):
+    """روی همه‌ی outboundها (به‌جز blackhole/dns) sockopt.mark می‌گذارد.
+    mark فقط وقتی معنا دارد که Xray با CAP_NET_ADMIN اجرا شود؛
+    در پنل هم با همین کلید قابل خاموش کردن است (XRAY_SO_MARK_ENABLED)."""
+    if _cfg_get("XRAY_SO_MARK_ENABLED", "1") != "1":
+        return cfg
+    for ob in cfg.get("outbounds", []):
+        if ob.get("protocol") in ("blackhole", "dns"):
+            continue
+        ss = ob.setdefault("streamSettings", {})
+        ss.setdefault("sockopt", {})["mark"] = XRAY_SO_MARK
+    return cfg
+
+
+def _dns_inbound():
+    """ورودی DNS محلی: dnsmasq به این پورت می‌پرسد و Xray از داخل تونل
+    به DNS_UPSTREAM_1 وصل می‌شود (بدون نشت DNS)"""
+    upstream = _cfg_get("DNS_UPSTREAM_1", "1.1.1.1") or "1.1.1.1"
+    return {"tag": "dns-in", "listen": "127.0.0.1", "port": DNS_STUB_PORT,
+            "protocol": "dokodemo-door",
+            "settings": {"address": upstream, "port": 53, "network": "tcp,udp"}}
+
+
+def _routing():
+    """آبجکت routing (Xray آرایه‌ی خالی rules را به‌عنوان routing نمی‌پذیرد)"""
+    rules = [{"type": "field", "inboundTag": ["dns-in"], "outboundTag": "proxy"}]
+    rules += _routing_rules()
+    return {"domainStrategy": "IPIfNonMatch", "rules": rules}
+
+
 def build_xray_config(p, socks_port=1080, http_port=1081):
     """کانفیگ کامل Xray: SOCKS+HTTP inbound روی لوکال، خروجی از لینک انتخابی"""
-    return {
+    cfg = {
         "log": {"loglevel": "warning", "access": f"{BASE}/logs/xray-access.log",
                 "error": LOG},
         "inbounds": [
@@ -486,23 +582,51 @@ def build_xray_config(p, socks_port=1080, http_port=1081):
              "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]}},
             {"tag": "http-in", "listen": "127.0.0.1", "port": http_port,
              "protocol": "http", "settings": {}},
+            _dns_inbound(),
         ],
         "outbounds": [
             build_outbound(p, "proxy"),
             {"tag": "direct", "protocol": "freedom"},
             {"tag": "block", "protocol": "blackhole"},
         ],
-        "routing": _routing_rules(),
+        "routing": _routing(),
         "policy": {"levels": {"0": {"handshake": 4, "connIdle": 300}}},
     }
+    return _mark_outbounds(cfg)
+
+def _xray_env():
+    """مسیر geoip.dat/geosite.dat را به Xray می‌دهد (پیش‌فرض Xray پوشه‌ی
+    اجرایی /usr/local/bin است و فایل‌ها آنجا نیستند)"""
+    e = dict(os.environ)
+    e["XRAY_LOCATION_ASSET"] = BASE
+    return e
+
+
+def _prep_assets():
+    """قبل از هر تست/اجرا مطمئن شو geodata هست و خواندنی است"""
+    if not assets_ready():
+        try:
+            ensure_geodata()
+        except Exception:
+            pass
+    for name in ("geoip.dat", "geosite.dat"):
+        p = f"{BASE}/{name}"
+        if os.path.exists(p):
+            try:
+                os.chmod(p, 0o644)
+            except Exception:
+                pass
+
 
 def validate_config(cfg):
     tmp = f"{BASE}/xray.check.json"
+    _prep_assets()
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
         r = subprocess.run([XRAY_BIN, "run", "-test", "-c", tmp],
-                           capture_output=True, text=True, timeout=25)
+                           capture_output=True, text=True, timeout=25,
+                           env=_xray_env())
         return r.returncode == 0, (r.stdout + r.stderr).strip()[:400]
     except Exception as ex:
         return False, str(ex)
@@ -705,6 +829,7 @@ PSIPHON_REGIONS = [
     {"code": "HU", "name": "مجارستان",         "name_en": "Hungary"},
     {"code": "IE", "name": "ایرلند",           "name_en": "Ireland"},
     {"code": "IN", "name": "هند",              "name_en": "India"},
+    {"code": "IR", "name": "ایران",            "name_en": "Iran"},
     {"code": "IT", "name": "ایتالیا",          "name_en": "Italy"},
     {"code": "JP", "name": "ژاپن",             "name_en": "Japan"},
     {"code": "NL", "name": "هلند",             "name_en": "Netherlands"},
@@ -835,6 +960,61 @@ def psiphon_discover_edges(limit=8):
     save_psiphon_edges(d)
     return {"ok": True, "edges": best, "tested": min(60, len(candidates))}
 
+PSIPHON_BIN = "/usr/local/bin/psiphon-tunnel-core"
+PSIPHON_URL = ("https://github.com/Psiphon-Labs/psiphon-tunnel-core-binaries/"
+               "raw/master/linux/psiphon-tunnel-core-x86_64")
+
+
+def psiphon_installed():
+    return os.path.isfile(PSIPHON_BIN) and os.access(PSIPHON_BIN, os.X_OK)
+
+
+def install_psiphon(force=False):
+    """دانلود باینری psiphon-tunnel-core (linux/amd64) اگر نصب نباشد.
+    سایفون بدون این باینری کار نمی‌کند و سرویس بالا نمی‌آید."""
+    if psiphon_installed() and not force:
+        return {"ok": True, "msg": "سایفون از قبل نصب است", "installed": True}
+    if os.uname().machine not in ("x86_64", "amd64"):
+        return {"ok": False, "msg": "باینری آماده‌ی سایفون فقط برای amd64 موجود است؛ "
+                                    "روی این معماری دستی نصب کنید"}
+    try:
+        blob = _http_get(PSIPHON_URL, timeout=240)
+    except Exception as ex:
+        return {"ok": False, "msg": f"دانلود سایفون ناموفق: {ex}"}
+    if len(blob) < 100000:
+        return {"ok": False, "msg": "فایل دریافتی معتبر نیست"}
+    tmp = f"{BASE}/.tmp-psiphon"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(blob)
+    except Exception as ex:
+        return {"ok": False, "msg": f"نوشتن فایل موقت ناموفق: {ex}"}
+
+    # پنل با کاربر fgpanel اجرا می‌شود؛ نصب با sudo محدود انجام می‌شود
+    try:
+        r = subprocess.run(
+            ["sudo", "-n", "install", "-m", "755", tmp, PSIPHON_BIN],
+            capture_output=True, text=True, timeout=120)
+    except Exception as ex:
+        r = None
+        err = str(ex)
+    try:
+        os.unlink(tmp)
+    except Exception:
+        pass
+    if r is None or r.returncode != 0:
+        # آخرین تلاش: اگر مستقیم اجازه داریم
+        try:
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, PSIPHON_BIN)
+        except Exception:
+            return {"ok": False, "msg": "نصب سایفون ناموفق — با root اجرا کنید: "
+                                        "sudo install -m755 <file> " + PSIPHON_BIN}
+    if not psiphon_installed():
+        return {"ok": False, "msg": "فایل نصب شد ولی اجرایی نیست"}
+    return {"ok": True, "msg": "psiphon-tunnel-core نصب شد", "installed": True}
+
+
 def psiphon_status():
     cfg = load_psiphon_cfg()
     ed = load_psiphon_edges()
@@ -849,6 +1029,7 @@ def psiphon_status():
         "edges": ed.get("list", []),
         "upstream": cfg.get("UpstreamProxyUrl", ""),
         "socks_up": socks_alive(cfg.get("LocalSocksProxyPort", 1080)),
+        "installed": psiphon_installed(),
     }
 
 
@@ -1102,6 +1283,7 @@ def warp_xray_config(socks_port=1080, http_port=1081):
     cfg["outbounds"] = [warp_build_outbound("proxy"),
                         {"tag": "direct", "protocol": "freedom"},
                         {"tag": "block", "protocol": "blackhole"}]
+    _mark_outbounds(cfg)
     return cfg
 
 
