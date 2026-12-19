@@ -5,5 +5,7 @@ After=multi-user.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c '/sbin/shutdown -r now "FilterGate: reboot"'
+# این واحد در واقع با systemd-run --unit=filtergate-power ساخته می‌شود
+# (تایمر با --on-active). این فایل فقط برای مرجع نگه داشته شده است.
+ExecStart=/opt/filtergate/power.sh fire
 RemainAfterExit=no

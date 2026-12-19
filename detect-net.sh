@@ -9,10 +9,12 @@ set -uo pipefail
 
 APPLY=0
 QUIET=0
+JSON=0
 for a in "$@"; do
     case "$a" in
         --apply) APPLY=1 ;;
         --quiet) QUIET=1 ;;
+        --json) JSON=1 ;;
         -h|--help)
             echo "usage: sudo bash detect-net.sh [--apply] [--quiet]"; exit 0 ;;
     esac
@@ -276,7 +278,7 @@ if [[ $APPLY -eq 1 ]]; then
         local key=$1 val=$2 file=$3
         if grep -qE "^${key}=" "$file"; then
             # با sed و جداکننده متفاوت تا اسلش در مقدار خراب نشود
-            sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+            sed -i "s|^${key}=.*|${key}=${val}|" "$file" 2>/dev/null || true
         else
             echo "${key}=${val}" >> "$file"
         fi
@@ -325,7 +327,7 @@ if [[ -n "$WARN" ]]; then
 fi
 
 # خروجی JSON برای استفاده برنامه‌ای
-if [[ "${1:-}" == "--json" ]] || [[ " $* " == *" --json "* ]]; then
+if [[ "$JSON" -eq 1 ]]; then
     cat <<EOF
 {"wan":"$WAN","lan":"${LAN:-}","wifi":"$WIFI_IF","lan_ip":"$LAN_IP","lan_net":"$LAN_NET","dns":["$DNS1","$DNS2"]}
 EOF

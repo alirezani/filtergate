@@ -79,7 +79,7 @@ drop_chain() {
 
 for spec in "nat PREROUTING FG_PREROUTING" "nat OUTPUT FG_OUTPUT" \
             "nat POSTROUTING FG_POSTROUTING" "mangle PREROUTING FG_PREROUTING" \
-            "filter FORWARD FG_FORWARD"; do
+            "filter FORWARD FG_FORWARD" "filter INPUT FG_INPUT"; do
     # shellcheck disable=SC2086
     set -- $spec
     del_jump "$1" "$2" -j "$3"
@@ -131,11 +131,27 @@ fi
 # ترافیک سرور خودش همیشه با جدول main مسیریابی شود
 ip rule add pref 99 iif lo lookup main
 
+# افزودن jump فقط اگر موجود نباشد (جلوگیری از تکرار قاعده پس از هر اجرا/بوت)
+add_jump() {   # table parent chain
+    iptables -t "$1" -C "$2" -j "$3" 2>/dev/null || iptables -t "$1" -A "$2" -j "$3"
+}
+
 # ============================================================
 #  nat PREROUTING (ترافیک کلاینت‌ها: LAN و وای‌فای)
 # ============================================================
-iptables -t nat -N FG_PREROUTING
-iptables -t mangle -N FG_PREROUTING
+# --- زنجیره‌های nat (قبلاً ساخته نمی‌شدند و افزودن قاعده به آن‌ها
+#     «iptables: No chain/target/match by that name» می‌داد) ---
+for ch in FG_PREROUTING FG_OUTPUT FG_POSTROUTING; do
+    iptables -t nat -N "$ch" 2>/dev/null || true
+done
+iptables -t mangle -N FG_PREROUTING 2>/dev/null || true
+iptables -N FG_FORWARD 2>/dev/null || true
+# هر بار از صفر پر شوند (idempotent)
+iptables -t nat -F FG_PREROUTING 2>/dev/null || true
+iptables -t nat -F FG_OUTPUT 2>/dev/null || true
+iptables -t nat -F FG_POSTROUTING 2>/dev/null || true
+iptables -t mangle -F FG_PREROUTING 2>/dev/null || true
+iptables -F FG_FORWARD 2>/dev/null || true
 
 # ---------- redsocks فقط روی لوکال گوش دهد (نه روی WAN) ----------
 # نکته‌ی مهم: ترافیک کلاینت‌ها بعد از REDIRECT هم به INPUT می‌رسد و مقصدش
@@ -181,14 +197,13 @@ for iif in $LAN_IFS; do
     fi
 done
 
-iptables -t nat -A PREROUTING -j FG_PREROUTING
-iptables -t mangle -A PREROUTING -j FG_PREROUTING
+add_jump nat PREROUTING FG_PREROUTING
+add_jump mangle PREROUTING FG_PREROUTING
 log "PREROUTING تنظیم شد (کارت‌ها: $LAN_IFS)"
 
 # ============================================================
 #  nat OUTPUT (ترافیک خود سرور)
 # ============================================================
-iptables -t nat -N FG_OUTPUT
 # اتصال‌های خود Xray (SO_MARK=255) نباید دوباره به redsocks برگردند → حلقه
 iptables -t nat -A FG_OUTPUT -m mark --mark "$XRAY_MARK" -j RETURN
 iptables -t nat -A FG_OUTPUT -o lo               -j RETURN
@@ -200,13 +215,12 @@ done
 # ترافیک UDP خروجیِ خود سرور (مثل QUIC) هم نباید بی‌دلیل قطع شود
 iptables -t nat -A FG_OUTPUT -p udp -j RETURN
 iptables -t nat -A FG_OUTPUT -p tcp -j REDIRECT --to-ports "$REDSOCKS_PORT"
-iptables -t nat -A OUTPUT -j FG_OUTPUT
+add_jump nat OUTPUT FG_OUTPUT
 log "OUTPUT تنظیم شد"
 
 # ============================================================
 #  POSTROUTING / FORWARD
 # ============================================================
-iptables -t nat -N FG_POSTROUTING
 iptables -t nat -A FG_POSTROUTING -o "$WAN_IF" -j MASQUERADE
 if (( UDP_ACTIVE )); then
     iptables -t nat -A FG_POSTROUTING -o "$TUN_NAME" -j MASQUERADE
@@ -215,9 +229,8 @@ fi
 if [[ -n "$WIFI_IF" ]] && ip link show "$WIFI_IF" >/dev/null 2>&1; then
     iptables -t nat -A FG_POSTROUTING -o "$WIFI_IF" -j MASQUERADE
 fi
-iptables -t nat -A POSTROUTING -j FG_POSTROUTING
+add_jump nat POSTROUTING FG_POSTROUTING
 
-iptables -N FG_FORWARD
 for iif in $LAN_IFS; do
     # whitelist کلاینت‌ها (در صورت وجود) — در فایل clients/<ip> نگه‌داری می‌شوند
     shopt -s nullglob
@@ -235,7 +248,7 @@ for iif in $LAN_IFS; do
     fi
 done
 # به‌انتهای FORWARD اضافه می‌شود تا قواعد DROP سهمیه‌ی limits.py (که با -I بالا می‌روند) مقدم بمانند
-iptables -A FORWARD -j FG_FORWARD
+iptables -C FORWARD -j FG_FORWARD 2>/dev/null || iptables -A FORWARD -j FG_FORWARD
 iptables -P FORWARD DROP
 
 # ============================================================

@@ -102,6 +102,7 @@ ALLOWED_SUDO = {
     "dhcp_restart": ["/bin/systemctl", "restart", "dnsmasq"],
     "ddns_restart": ["/bin/systemctl", "restart", "filtergate-ddns"],
     "power_schedule": ["/opt/filtergate/power.sh"],
+    "power_cancel":   ["/opt/filtergate/power.sh", "cancel"],
 }
 
 def sudo_run(key, timeout=30):
@@ -584,8 +585,11 @@ def api_core_action(action):
     m = {"start": "start_core", "stop": "stop_core", "restart": "restart_core"}
     if action not in m:
         return jsonify(ok=False, msg="دستور نامعتبر"), 400
-    r = sudo_run(m[action], timeout=45)
-    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip())
+    try:
+        r = sudo_run(m[action], timeout=45)
+    except ValueError as ex:
+        return jsonify(ok=False, msg=str(ex)), 403
+    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip()[:500])
 
 @app.route("/api/psiphon/<action>", methods=["POST"])
 @login_required
@@ -593,8 +597,11 @@ def api_psiphon(action):
     m = {"start": "start_psi", "stop": "stop_psi", "restart": "restart_psi"}
     if action not in m:
         return jsonify(ok=False, msg="دستور نامعتبر"), 400
-    r = sudo_run(m[action], timeout=60)
-    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip())
+    try:
+        r = sudo_run(m[action], timeout=60)
+    except ValueError as ex:
+        return jsonify(ok=False, msg=str(ex)), 403
+    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip()[:500])
 
 # ============================================================
 #  API: لینک‌ها
@@ -837,8 +844,11 @@ def api_restart(svc):
     m = {"dns": "restart_dns", "redsocks": "restart_rs", "net": "net_setup"}
     if svc not in m:
         return jsonify(ok=False, msg="سرویس نامعتبر"), 400
-    r = sudo_run(m[svc], timeout=30)
-    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip())
+    try:
+        r = sudo_run(m[svc], timeout=30)
+    except ValueError as ex:
+        return jsonify(ok=False, msg=str(ex)), 403
+    return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip()[:500])
 
 @app.route("/api/config", methods=["GET", "POST"])
 @login_required
@@ -1052,6 +1062,7 @@ def _password_ok(pw):
 def api_system_power():
     d = request.get_json(force=True) or {}
     action = (d.get("action") or "").strip()
+    # «fire» فقط از خود power.sh (تایمر systemd) پذیرفته می‌شود، نه از HTTP
     if action not in ("reboot", "shutdown", "cancel"):
         return jsonify(ok=False, msg="عملیات نامعتبر"), 400
     if not _password_ok(d.get("password") or ""):
@@ -1061,6 +1072,8 @@ def api_system_power():
             os.unlink(POWER)
         except Exception:
             pass
+        # تایمر systemd هم باید لغو شود، نه فقط فایل
+        sudo_run("power_cancel", timeout=20)
         return jsonify(ok=True, msg="زمان‌بندی لغو شد")
     delay = max(10, min(3600, int(d.get("delay") or 30)))
     when = int(time.time()) + delay
@@ -1072,8 +1085,13 @@ def api_system_power():
             history.event("power", f"{action} scheduled by {session.get('user')} in {delay}s")
     except Exception:
         pass
-    sudo_run("power_schedule", timeout=20)
-    return jsonify(ok=True, when=when, delay=delay,
+    r = sudo_run("power_schedule", timeout=20)
+    out = (getattr(r, "stdout", "") or "").strip()
+    if r.returncode != 0 and not out:
+        return jsonify(ok=False,
+                       msg="زمان‌بندی ناموفق: " + ((getattr(r, "stderr", "") or "").strip()[:200]
+                                                   or "power.sh خطا داد")), 500
+    return jsonify(ok=True, when=when, delay=delay, detail=out,
                    msg=("سرور در %d ثانیه ری‌استارت می‌شود" % delay) if action == "reboot"
                        else ("سرور در %d ثانیه خاموش می‌شود" % delay))
 

@@ -170,7 +170,7 @@ def is_dirty(ip, sni="cloudflare.com", port=443, timeout=6):
     """آلودگی: پاسخ 403/1020/CAPTCHA یا عدم پاسخ trace"""
     try:
         r = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "--max-time", str(timeout),
+            ["curl", "-s", "-o", os.devnull, "--max-time", str(timeout),
              "--resolve", f"{sni}:{port}:{ip}", "-w", "%{http_code}",
              f"https://{sni}/"], capture_output=True, text=True, timeout=timeout + 4)
         code = (r.stdout or "").strip()

@@ -33,7 +33,8 @@ def create(note=""):
     name = f"filtergate-{ts}.zip"
     path = os.path.join(BACKUP_DIR, name)
 
-    tmp = f"/tmp/fgbk-{ts}"
+    # پوشه موقت داخل BASE (نه /tmp) تا روی سیستم‌های بدون /tmp قابل نوشتن هم کار کند
+    tmp = os.path.join(BASE, f".bk-{ts}")
     os.makedirs(tmp, exist_ok=True)
     copied = []
     try:
@@ -132,10 +133,16 @@ def restore(name):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # ری‌استارت سرویس‌ها
-    for svc in ("filtergate-xray", "redsocks", "dnsmasq", "filtergate-panel"):
-        subprocess.run(["sudo", "-n", "systemctl", "restart", svc],
-                       capture_output=True, timeout=30)
+    # ری‌استارت سرویس‌ها — فقط آن‌هایی که در sudoers مجازند.
+    # توجه: بازگردانی از پنل با کاربر fgpanel اجرا می‌شود و sudoers
+    # فقط restart «filtergate-xray / redsocks / dnsmasq» را دارد؛
+    # restart filtergate-panel عمداً اینجا نیست (خود پنل در حال اجراست
+    # و ری‌استارت آن از داخل خودش اتصال را می‌بُرد).
+    for svc in ("filtergate-xray", "redsocks", "dnsmasq"):
+        r = subprocess.run(["sudo", "-n", "/bin/systemctl", "restart", svc],
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            print(f"[backup] restart {svc} ناموفق: {(r.stderr or '').strip()[:120]}")
 
     return {"ok": True, "restored": restored,
             "safety_backup": safety.get("file"),

@@ -4,7 +4,7 @@ FilterGate — نگهبان سلامت خروجی
 هر N ثانیه خروجی فعال را تست می‌کند و در صورت خرابی خودکار سوییچ می‌کند.
 اجرا: systemd (filtergate-watchdog.service)
 """
-import os, sys, time
+import os, sys, time, subprocess
 
 BASE = "/opt/filtergate"
 sys.path.insert(0, f"{BASE}/lib")
@@ -61,6 +61,21 @@ def main():
                 except Exception as ex:
                     print(f"egress sample failed: {ex}", flush=True)
                 last_egress = time.time()
+
+            # اگر هستهٔ Xray مرده باشد، fallback_tick نباید لینک‌ها را تست و
+            # سوییچ کند (همه fail می‌شوند و بی‌دلیل خروجی عوض می‌شود)؛
+            # اول هسته را بالا بیاوریم.
+            core_ok = False
+            try:
+                core_ok = subprocess.run(["systemctl", "is-active", "--quiet", "filtergate-xray"],
+                                         timeout=10).returncode == 0
+            except Exception:
+                pass
+            if not core_ok:
+                print("core not active — restarting", flush=True)
+                restart_core()
+                time.sleep(5)
+                continue
 
             r = xm.fallback_tick()
             action = r.get("action")

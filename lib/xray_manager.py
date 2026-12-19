@@ -90,8 +90,12 @@ def install_or_update(force=False):
         src = os.path.join(tmp, "xray")
         if not os.path.exists(src):
             return {"ok": False, "msg": "فایل xray در آرشیو پیدا نشد"}
-        shutil.copy2(src, XRAY_BIN)
-        os.chmod(XRAY_BIN, 0o755)
+        # نوشتن اتمیک: اول نسخه جدید کنار باینری، بعد replace
+        # (تا اگر وسط کپی قطع شد باینری نیم‌بند نماند و هسته از کار نیفتد)
+        tmp_bin = XRAY_BIN + ".new"
+        shutil.copy2(src, tmp_bin)
+        os.chmod(tmp_bin, 0o755)
+        os.replace(tmp_bin, XRAY_BIN)
         for extra in ("geoip.dat", "geosite.dat"):
             p = os.path.join(tmp, extra)
             if os.path.exists(p):
@@ -658,7 +662,8 @@ def _prep_assets():
 
 
 def validate_config(cfg):
-    tmp = f"{BASE}/xray.check.json"
+    # فایل تست یکتا تا دو درخواست هم‌زمان (پنل -w 2) روی هم نیفتند
+    tmp = f"{BASE}/xray.check.{os.getpid()}.json"
     _prep_assets()
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -921,7 +926,7 @@ def tunnel_test():
     try:
         t0 = time.time()
         r = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+            ["curl", "-s", "-o", os.devnull, "-w", "%{http_code}",
              "--max-time", "15", "--socks5-hostname", "127.0.0.1:1080",
              "https://www.gstatic.com/generate_204"],
             capture_output=True, text=True, timeout=25)

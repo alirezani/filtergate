@@ -16,6 +16,7 @@ SPEED_GAP = 1800          # سنجش سرعت حداکثر هر نیم ساعت
 
 
 def _socks_probe(port=1080, timeout=3.0):
+    """پینگ پورت SOCKS5 لوکال — فقط وقتی هسته فعال است معنا دارد"""
     try:
         t0 = time.time()
         s = socket.create_connection(("127.0.0.1", port), timeout)
@@ -29,7 +30,7 @@ def _http_through_socks(url, timeout=12):
     """درخواست HTTP از طریق SOCKS5 لوکال (Xray)"""
     try:
         r = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}",
+            ["curl", "-s", "-o", os.devnull, "-w", "%{http_code} %{time_total}",
              "--max-time", str(timeout), "--socks5-hostname", "127.0.0.1:1080", url],
             capture_output=True, text=True, timeout=timeout + 6)
         parts = (r.stdout or "").split()
@@ -45,7 +46,7 @@ def _speed_test(timeout=20):
     url = "https://speed.cloudflare.com/__down?bytes=1000000"
     try:
         r = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{size_download} %{time_total}",
+            ["curl", "-s", "-o", os.devnull, "-w", "%{size_download} %{time_total}",
              "--max-time", str(timeout), "--socks5-hostname", "127.0.0.1:1080", url],
             capture_output=True, text=True, timeout=timeout + 8)
         parts = (r.stdout or "").split()

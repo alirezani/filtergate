@@ -102,6 +102,8 @@ ok "sysctl اعمال شد"
 step "ساخت ساختار پوشه در $DEST"
 mkdir -p "$DEST"/{panel/templates,panel/static,lib,logs,clients,ssl}
 cp -r "$SRC_DIR/panel/"*   "$DEST/panel/"
+# فایل‌های کمکی که ممکن است نبودنشان باعث خطای سرویس شود
+[ -f /etc/resolv.conf ] || echo "nameserver 1.1.1.1" > /etc/resolv.conf
 cp    "$SRC_DIR/lib/"*     "$DEST/lib/"
 cp    "$SRC_DIR/config.env"     "$DEST/config.env"
 cp    "$SRC_DIR/setup-net.sh"   "$DEST/setup-net.sh"
@@ -134,7 +136,8 @@ if [[ -n "$T2S_ARCH" ]]; then
     else
         warn "دانلود tun2socks ناموفق — UDP غیرفعال می‌ماند"
     fi
-    rm -rf "$TMPT2S"
+    # محافظ: اگر متغیر خالی باشد هرگز rm -rf اجرا نشود
+    if [[ -n "${TMPT2S:-}" && -d "$TMPT2S" ]]; then rm -rf -- "$TMPT2S"; fi
 else
     warn "معماری $T2S_ARCH پشتیبانی نمی‌شود"
 fi
@@ -279,6 +282,12 @@ fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart hostapd
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active hostapd
 fgpanel ALL=(root) NOPASSWD: /sbin/dhclient *
 fgpanel ALL=(root) NOPASSWD: /usr/sbin/dhclient *
+# udhcpc جایگزین dhclient در بعضی سیستم‌ها (net_manager.py)
+fgpanel ALL=(root) NOPASSWD: /sbin/udhcpc *
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/udhcpc *
+# dnsmasq --test برای بررسی کانفیگ DHCP
+fgpanel ALL=(root) NOPASSWD: /usr/sbin/dnsmasq --test
+fgpanel ALL=(root) NOPASSWD: /sbin/dnsmasq --test
 # --- VPN (OpenVPN / WireGuard / L2TP / SSTP / OpenConnect) ---
 fgpanel ALL=(root) NOPASSWD: /usr/sbin/openvpn *
 fgpanel ALL=(root) NOPASSWD: /usr/bin/openvpn *
@@ -334,6 +343,12 @@ fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/ssl/pan
 fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/panel_auth.json
 fgpanel ALL=(root) NOPASSWD: /bin/chmod 600 /opt/filtergate/ssl/panel.key
 fgpanel ALL=(root) NOPASSWD: /bin/chmod 644 /opt/filtergate/ssl/panel.crt
+# در بعضی توزیع‌ها (Debian/Ubuntu مدرن) chown در /usr/bin است نه /bin
+fgpanel ALL=(root) NOPASSWD: /usr/bin/chown -R fgpanel\:fgpanel /opt/filtergate/ssl
+fgpanel ALL=(root) NOPASSWD: /usr/bin/chown fgpanel\:fgpanel /opt/filtergate/ssl/panel.crt /opt/filtergate/ssl/panel.key
+fgpanel ALL=(root) NOPASSWD: /usr/bin/chown fgpanel\:fgpanel /opt/filtergate/panel_auth.json
+fgpanel ALL=(root) NOPASSWD: /usr/bin/chmod 600 /opt/filtergate/ssl/panel.key
+fgpanel ALL=(root) NOPASSWD: /usr/bin/chmod 644 /opt/filtergate/ssl/panel.crt
 # --- نوشتن فایل‌های سیستمی از پنل (فقط مسیرهای مشخص) ---
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.conf /etc/hostapd/filtergate.conf
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.default /etc/default/hostapd
@@ -344,10 +359,20 @@ fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-ddns
+# مدیریت سرور: power.sh خودش systemd-run را صدا می‌زند (پنل اجرایش می‌کند)
 fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-power
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-power
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh cancel
+fgpanel ALL=(root) NOPASSWD: /usr/bin/systemd-run --on-active=* /opt/filtergate/power.sh fire
+fgpanel ALL=(root) NOPASSWD: /bin/systemd-run --on-active=* /opt/filtergate/power.sh fire
 fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-lan.conf /etc/dnsmasq.d/filtergate-lan.conf
+# --- به‌روزرسانی بسته‌های سیستم از پنل ---
+# (قبلاً این خطوط نبود و دکمه «آپدیت سیستم» همیشه Permission denied می‌گرفت)
+fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get update
+fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get -y upgrade
+fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get -y upgrade --with-new-pkgs
+fgpanel ALL=(root) NOPASSWD: /usr/bin/dnf upgrade -y
+fgpanel ALL=(root) NOPASSWD: /usr/bin/yum upgrade -y
+fgpanel ALL=(root) NOPASSWD: /usr/bin/pacman -Syu --noconfirm
 # --- هسته سایفون (نصب/به‌روزرسانی از پنل) ---
 fgpanel ALL=(root) NOPASSWD: /usr/bin/install -m 755 /opt/filtergate/.tmp-psiphon /usr/local/bin/psiphon-tunnel-core
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
@@ -393,10 +418,43 @@ systemctl enable filtergate-xray
 systemctl enable filtergate-panel
 systemctl enable --now filtergate-xray-update.timer
 systemctl enable --now filtergate-backup.timer
-systemctl enable filtergate-watchdog
-systemctl enable filtergate-ddns 2>/dev/null || true
-systemctl start filtergate-ddns 2>/dev/null || true
-systemctl start filtergate-panel
+# ---------- اجرای خودکار پس از هر بوت/ری‌استارت ----------
+# همه سرویس‌ها با WantedBy=multi-user.target فعال می‌شوند و بعد از هر
+# ری‌استارت خودشان بالا می‌آیند. اینجا فقط مطمئن می‌شویم enable شده‌اند
+# (اگر قبلاً نصب شده بود و سرویسی disable مانده بود، دوباره فعال شود).
+for svc in filtergate-xray filtergate-panel filtergate-watchdog filtergate-ddns \
+           redsocks dnsmasq tun2socks; do
+    systemctl enable "$svc" >/dev/null 2>&1 || true
+done
+# systemd-networkd/NetworkManager ممکن است بعد از ری‌استارت IP کارت‌ها را
+# عوض کنند؛ یک واحد کوچک که بعد از شبکه، قواعد FilterGate را دوباره می‌سازد.
+cat > /etc/systemd/system/filtergate-boot.service <<'UNIT'
+[Unit]
+Description=FilterGate - اعمال قواعد شبکه پس از بوت
+After=network-online.target filtergate-xray.service
+Wants=network-online.target
+Before=filtergate-panel.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/filtergate/setup-net.sh
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable filtergate-boot.service >/dev/null 2>&1 || true
+# نکته: با set -e هر خطای systemctl کل نصب را متوقف می‌کرد؛
+# پس هر سرویس جداگانه با || true راه‌اندازی می‌شود و نتیجه در پایان گزارش می‌شود.
+systemctl enable filtergate-watchdog >/dev/null 2>&1 || warn "enable filtergate-watchdog ناموفق"
+systemctl enable filtergate-ddns     >/dev/null 2>&1 || true
+systemctl start  filtergate-ddns     >/dev/null 2>&1 || true
+systemctl start  filtergate-panel    >/dev/null 2>&1 || warn "شروع پنل ناموفق — journalctl -u filtergate-panel"
+systemctl start  filtergate-watchdog >/dev/null 2>&1 || true
+systemctl restart dnsmasq            >/dev/null 2>&1 || true
+systemctl restart redsocks           >/dev/null 2>&1 || true
 
 # UDP relay (اگر tun2socks نصب شده باشد)
 if [[ -x /usr/local/bin/tun2socks ]]; then

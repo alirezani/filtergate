@@ -487,7 +487,7 @@ def _curl_via(iface, url="https://www.gstatic.com/generate_204", timeout=10):
     """درخواست HTTP که از یک کارت خاص خارج شود (--interface)"""
     try:
         t0 = time.time()
-        r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+        r = run(["curl", "-s", "-o", os.devnull, "-w", "%{http_code}",
                  "--max-time", str(timeout), "--interface", iface, url],
                 timeout=timeout + 6)
         code = (r.stdout or "").strip()
@@ -560,7 +560,7 @@ def vpngate_test(server, rounds=2, timeout=4.0):
     # HTTPS روی IP (اگر 443 باز باشد)
     try:
         t0 = time.time()
-        r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time",
+        r = run(["curl", "-s", "-o", os.devnull, "-w", "%{http_code}", "--max-time",
                  str(timeout), "-k", f"https://{ip}/"], timeout=timeout + 5)
         code = (r.stdout or "").strip()
         if code and code != "000":
