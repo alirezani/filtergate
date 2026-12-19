@@ -268,3 +268,40 @@ sudo systemctl daemon-reload
 - **تشخیص کارت شبکه جدید** با بنر هشدار و دکمهٔ تشخیص خودکار.
 - اصلاح CRLF: خودترمیم قبل از `set -euo pipefail` در `install.sh` و `get.sh` + `.gitattributes` با `eol=lf`.
 - اصلاح `FG_INPUT`: رابط‌های کلاینت قبل از `DROP` پورت redsocks پذیرفته می‌شوند تا ترافیک کلاینت‌ها قطع نشود.
+
+## حذف کامل (Uninstall)
+
+```bash
+# ۱) توقف و غیرفعال‌سازی همهٔ سرویس‌ها
+sudo systemctl disable --now \
+     filtergate-xray filtergate-panel filtergate-watchdog filtergate-ddns \
+     filtergate-boot filtergate-xray-update.timer filtergate-backup.timer \
+     tun2socks redsocks dnsmasq hostapd 2>/dev/null
+
+# ۲) حذف فایل‌ها و قواعد
+sudo rm -rf /opt/filtergate /etc/sudoers.d/filtergate \
+     /etc/systemd/system/filtergate-*.{service,timer} \
+     /etc/systemd/system/tun2socks.service \
+     /etc/dnsmasq.d/filtergate*.conf /etc/hostapd/filtergate.conf \
+     /etc/redsocks.conf /etc/sysctl.d/99-filtergate.conf \
+     /usr/local/bin/xray /usr/local/bin/tun2socks /usr/local/bin/psiphon-tunnel-core
+sudo systemctl daemon-reload
+
+# ۳) پاک‌کردن قواعد iptables و مسیریابی (وگرنه NAT/REDIRECT باقی می‌ماند)
+sudo iptables -t nat -F FG_PREROUTING 2>/dev/null; sudo iptables -t nat -X FG_PREROUTING 2>/dev/null
+sudo iptables -t nat -F FG_OUTPUT 2>/dev/null; sudo iptables -t nat -X FG_OUTPUT 2>/dev/null
+sudo iptables -t nat -F FG_POSTROUTING 2>/dev/null; sudo iptables -t nat -X FG_POSTROUTING 2>/dev/null
+sudo iptables -t mangle -F FG_PREROUTING 2>/dev/null; sudo iptables -t mangle -X FG_PREROUTING 2>/dev/null
+sudo iptables -F FG_FORWARD 2>/dev/null; sudo iptables -X FG_FORWARD 2>/dev/null
+sudo iptables -F FG_INPUT 2>/dev/null; sudo iptables -X FG_INPUT 2>/dev/null
+sudo iptables -t nat -D PREROUTING -j FG_PREROUTING 2>/dev/null
+sudo iptables -t mangle -D PREROUTING -j FG_PREROUTING 2>/dev/null
+sudo iptables -t nat -D OUTPUT -j FG_OUTPUT 2>/dev/null
+sudo iptables -t nat -D POSTROUTING -j FG_POSTROUTING 2>/dev/null
+sudo iptables -D FORWARD -j FG_FORWARD 2>/dev/null
+sudo iptables -D INPUT -j FG_INPUT 2>/dev/null
+sudo ip rule del pref 99 2>/dev/null; sudo ip rule del pref 100 2>/dev/null
+sudo ip route flush table 100 2>/dev/null
+sudo ip tuntap del mode tun dev tun0 2>/dev/null
+sudo userdel fgpanel 2>/dev/null
+```
