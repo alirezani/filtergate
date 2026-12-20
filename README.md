@@ -255,6 +255,18 @@ sudo systemctl daemon-reload
 - رمزها با `werkzeug` هش می‌شوند؛ `panel_secret` با دسترسی ۶۰۰ ذخیره می‌شود.
 - پنل روی HTTP ساده است؛ برای اینترنت باز، پشت VPN یا با `PANEL_DOMAIN` و reverse proxy بگذارید.
 
+### تغییرات نسخه ۱.۴.۰ (رفع باگ‌های گزارش‌شده روی سرور واقعی — ادامه)
+
+| مشکل | رفع |
+|---|---|
+| کلاینت‌های LAN اینترنت نداشتند (پنل باز می‌شد ولی TCP هیچ‌جا نمی‌رسید) | `redsocks` فقط روی `127.0.0.1:12345` گوش می‌داد، ولی `REDIRECT` ترافیک کلاینت‌ها را به `192.168.10.1:12345` می‌فرستد → `Connection refused`. حالا `local_ip = 0.0.0.0` در `redsocks.conf` و `setup-net.sh` هر بار اجرا این را تضمین می‌کند |
+| پنل از LAN باز نمی‌شد (`https://192.168.10.1:8080`) | قاعده‌ی `RETURN` برای `PANEL_PORT` پیش از `REDIRECT` در `FG_PREROUTING` (به‌صورت پارامتری از `config.env`) |
+| کارت اکسس‌پوینت IP درگاه نداشت → کلاینت‌های Wi-Fi DHCP نمی‌گرفتند | `setup-net.sh` آدرس `LAN_IP` را روی `AP_IF` هم می‌گذارد؛ `_ensure_lan_ip()` ماسک را درست به prefix تبدیل می‌کند (`/24` به‌جای `/2`) |
+| `hostapd` هرگز بالا نمی‌آمد (unit ماسک بود + `ConditionFileNotEmpty`) | unmask + drop-in override با `ConditionFileNotEmpty=` خالی و `DAEMON_CONF=/etc/hostapd/filtergate.conf`؛ `ap_status()` وضعیت `hostapd` را می‌سنجد |
+| نوشتن `/etc/hostapd/filtergate.conf` از پنل: `sudo: a password is required` | `_write_root_file(..., tmp_name=...)` نام فایل موقت را با مسیرهای مجاز sudoers هم‌نام می‌کند (`.tmp-hostapd.conf` / `.tmp-hostapd.default`) |
+| فعال‌سازی لینک v2ray در پنل: «کانفیگ نامعتبر» | `xray run -test` با کاربر `fgpanel` اجرا می‌شد و به `logs/xray-access.log` و `xray.log` (مالک root با 640) دسترسی نوشتن نداشت. حالا کانفیگ تست لاگ‌ها را خالی می‌کند و `install.sh` / `setup-net.sh` مالکیت `root:fgpanel` و مود `664` را تنظیم می‌کنند |
+| جریان SSE `/api/stream/traffic` باعث `WORKER TIMEOUT` و SIGKILL گونی‌کورن می‌شد | استریم بعد از ~۴۵ ثانیه بسته می‌شود و `EventSource` دوباره وصل می‌شود |
+
 ### تغییرات نسخه ۱.۳.۰
 
 - **DDNS**: پشتیبانی Cloudflare، DuckDNS، No-IP، Dynu، FreeDNS، Namecheap و URL دلخواه — با تب اختصاصی، وضعیت، تطابق DNS و تاریخچه.
