@@ -62,6 +62,22 @@ def _read(path, default=""):
     except Exception:
         return default
 
+
+def _cfg(key, default=""):
+    """خواندن یک کلید از config.env (برای درگاه ساب‌نت جدا‌ی اکسس‌پوینت)"""
+    try:
+        with open(f"{BASE}/config.env", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == key:
+                    return v.strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return default
+
 NETIF_STATE = f"{BASE}/net_interfaces.json"
 
 
@@ -762,11 +778,13 @@ def apply_dhcp(target="both"):
 
     if target in ("both", "wifi"):
         ap_if = (_read(AP_IFACE_FILE, "") or "").strip()
+        # درگاه ساب‌نت جدا‌ی اکسس‌پوینت (192.168.20.1) نه درگاه LAN
+        ap_ip = _cfg("AP_IP", "") or lan_ip
         lines = ["# --- تولیدشده توسط FilterGate (اکسس‌پوینت) ---"]
         if ap_if:
             lines.append(f"interface={ap_if}")
-            lines.append(f"listen-address={lan_ip}")
-        lines += _dhcp_conf_lines(cfg.get("wifi_dhcp") or {}, lan_ip, domain)
+            lines.append(f"listen-address={ap_ip}")
+        lines += _dhcp_conf_lines(cfg.get("wifi_dhcp") or {}, ap_ip, domain)
         ok, err = _write_root_file(DNSMASQ_AP, "\n".join(lines) + "\n")
         if not ok:
             errors.append(f"Wi-Fi: {err}")
