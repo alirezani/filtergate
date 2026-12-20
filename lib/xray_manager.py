@@ -556,8 +556,12 @@ def _routing_rules():
             rules.append({"type": "field",
                           "domain": ["geosite:category-ir"],
                           "outboundTag": "direct"})
-            rules.append({"type": "field", "ip": ["geoip:ir"],
-                          "outboundTag": "direct"})
+            # توجه: قاعده‌ی «geoip:ir → direct» حذف شد.
+            # با آن قاعده، دامنه‌های فیلترشده‌ای که روی CDN ایران
+            # (IP ایرانی) resolve می‌شوند — مثل youtube.com و
+            # instagram.com — مستقیم می‌رفتند و باز نمی‌شدند.
+            # حالا فقط دامنه‌های ایرانی (‎.ir‎ و geosite:category-ir)
+            # مستقیم می‌روند و بقیه از تونل.
 
     bp = load_bypass()
     if bp.get("enabled", True) and _cfg_get("BYPASS_WHITELIST", "1") == "1":
@@ -611,7 +615,12 @@ def _routing():
     """آبجکت routing (Xray آرایه‌ی خالی rules را به‌عنوان routing نمی‌پذیرد)"""
     rules = [{"type": "field", "inboundTag": ["dns-in"], "outboundTag": "proxy"}]
     rules += _routing_rules()
-    return {"domainStrategy": "IPIfNonMatch", "rules": rules}
+    # AsIs نه IPIfNonMatch: با IPIfNonMatch، قاعده‌ی geoip:private بعد از
+    # resolve کردن دامنه، دامنه‌های فیلترشده‌ای که IP ایرانی می‌گیرند
+    # (youtube.com، instagram.com، facebook.com، twitter.com ...) را
+    # «private» تشخیص می‌دهد و مستقیم می‌فرستد → سایت باز نمی‌شود.
+    # با AsIs، قواعد دامنه‌ای روی خود دامنه اعمال می‌شوند و بقیه از تونل می‌روند.
+    return {"domainStrategy": "AsIs", "rules": rules}
 
 
 def build_xray_config(p, socks_port=1080, http_port=1081):
