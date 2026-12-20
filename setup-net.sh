@@ -58,7 +58,7 @@ PRIV_NETS="127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16"
 MISSING_IF=0
 for ifc in "$WAN_IF" "$LAN_IF"; do
     if ! ip link show "$ifc" >/dev/null 2>&1; then
-        log "هشدار: کارت شبکه ©$ifc» وجود ندارد — با  ip -br link  ببینید و"
+        log "هشدار: کارت شبکه «$ifc» وجود ندارد — با  ip -br link  ببینید و"
         log "        WAN_IF / LAN_IF را در $CFG درست کنید (یا detect-net.sh --apply)."
         MISSING_IF=1
     fi
@@ -330,7 +330,7 @@ if [[ -f /etc/redsocks.conf ]]; then
 fi
 
 # لاگ‌های Xray باید هم برای root (سرویس هسته) و هم برای fgpanel
-# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتند.
+# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتن باشند.
 # این اسکریپت با root اجرا می‌شود (ExecStartPre سرویس هسته و sudo پنل).
 for f in "$LOGDIR/xray-access.log" "$LOGDIR/xray.log"; do
     touch "$f" 2>/dev/null || true
