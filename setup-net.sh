@@ -30,6 +30,17 @@ fi
 LAN_IP="${LAN_IP:-192.168.10.1}"
 LAN_NET="${LAN_NET:-192.168.10.0/24}"
 LAN_PREFIX="${LAN_NET#*/}"
+# ساب‌نت جداگانه‌ی کارت اکسس‌پوینت (وای‌فای).
+# پیش‌تر کارت AP همان IP کارت LAN را داشت و چون کرنل برایش مسیر بدون metric
+# می‌ساخت، پاسخ کلاینت‌های کابلی از کارت وای‌فای بیرون می‌رفت → ARP حل نمی‌شد
+# و LAN بعد از چند دقیقه کامل قطع می‌شد (حتی ping به درگاه).
+AP_IP="${AP_IP:-192.168.20.1}"
+AP_NET="${AP_NET:-192.168.20.0/24}"
+AP_PREFIX="${AP_NET#*/}"
+AP_ENABLED=0
+if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]] && ip link show "$AP_IF" >/dev/null 2>&1; then
+    AP_ENABLED=1
+fi
 REDSOCKS_PORT="${REDSOCKS_PORT:-12345}"
 PANEL_PORT="${PANEL_PORT:-8080}"
 TUN_NAME="${TUN_NAME:-tun0}"
@@ -47,7 +58,7 @@ PRIV_NETS="127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16"
 MISSING_IF=0
 for ifc in "$WAN_IF" "$LAN_IF"; do
     if ! ip link show "$ifc" >/dev/null 2>&1; then
-        log "هشدار: کارت شبکه «$ifc» وجود ندارد — با  ip -br link  ببینید و"
+        log "هشدار: کارت شبکه ©$ifc» وجود ندارد — با  ip -br link  ببینید و"
         log "        WAN_IF / LAN_IF را در $CFG درست کنید (یا detect-net.sh --apply)."
         MISSING_IF=1
     fi
@@ -105,16 +116,32 @@ ip route flush table 200 2>/dev/null || true
 ip link set "$WAN_IF" up 2>/dev/null || true
 ip link set "$LAN_IF" up 2>/dev/null || true
 ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$LAN_IF"
-# کارت اکسس‌پوینت (اگر جدا از LAN است) هم باید IP درگاه و آدرس شبکه را داشته باشد
-if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]] && ip link show "$AP_IF" >/dev/null 2>&1; then
+# کارت اکسس‌پوینت (اگر جدا از LAN است) IP درگاه خودش را در ساب‌نت جدا می‌گیرد.
+# ساب‌نت AP عمداً از ساب‌نت LAN جداست تا دو کارت هرگز هم‌IP/هم‌ساب‌نت نباشند:
+# پیش‌تر هر دو 192.168.10.1/24 بودند و هر بار لینک وای‌فای بالا/پایین می‌شد
+# کرنل مسیر 192.168.10.0/24 را روی کارت AP بدون metric می‌ساخت؛ آن مسیر از
+# مسیر کارت LAN (metric 101) اولویت می‌گرفت، پاسخ کلاینت‌های کابلی از کارت
+# وای‌فای بیرون می‌رفت و ARP حل نمی‌شد → قطعی کامل LAN بعد از چند دقیقه
+# (حتی ping به 192.168.10.1 / «Destination host unreachable»).
+if (( AP_ENABLED )); then
     ip link set "$AP_IF" up 2>/dev/null || true
-    ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$AP_IF"
-    # کارت AP همان ساب‌نت کارت LAN را دارد، پس کرنل برایش هم مسیر
-    # 192.168.10.0/24 می‌سازد. آن مسیر بدون metric است و همیشه از مسیر
-    # کارت LAN (metric 101) اولویت می‌گیرد → سرور جواب کلاینت‌های کابلی
-    # را به سمت Wi-Fi می‌فرستد و آن‌ها بی‌اینترنت می‌شوند.
-    # مسیر ساب‌نت کارت AP حذف می‌شود؛ خود آدرس IP می‌ماند.
-    ip route del "$LAN_NET" dev "$AP_IF" 2>/dev/null || true
+    # اگر نسخه‌ی قدیمی ساب‌نت LAN روی این کارت مانده، بردار
+    if ip -4 addr show dev "$AP_IF" | grep -q " ${LAN_IP}/"; then
+        ip addr del "$LAN_IP/$LAN_PREFIX" dev "$AP_IF" 2>/dev/null || true
+    fi
+    ip addr replace "$AP_IP/$AP_PREFIX" dev "$AP_IF"
+    # هر مسیر اضافه‌ی ساب‌نت LAN روی کارت AP (اگر از قبل مانده) حذف شود
+    while ip route del "$LAN_NET" dev "$AP_IF" 2>/dev/null; do :; done
+    # مسیر ساب‌نت AP فقط از خود کارت AP
+    ip route replace "$AP_NET" dev "$AP_IF" src "$AP_IP"
+
+    # ARP فقط روی همان کارتی که درخواست از آن آمده پاسخ داده شود
+    sysctl -w net.ipv4.conf.all.arp_ignore=1     >/dev/null
+    sysctl -w net.ipv4.conf.all.arp_announce=2   >/dev/null
+    sysctl -w "net.ipv4.conf.${LAN_IF}.arp_ignore=1"   >/dev/null 2>&1 || true
+    sysctl -w "net.ipv4.conf.${AP_IF}.arp_ignore=1"    >/dev/null 2>&1 || true
+    sysctl -w "net.ipv4.conf.${LAN_IF}.arp_announce=2" >/dev/null 2>&1 || true
+    sysctl -w "net.ipv4.conf.${AP_IF}.arp_announce=2"  >/dev/null 2>&1 || true
 fi
 
 sysctl -w net.ipv4.ip_forward=1               >/dev/null
@@ -181,17 +208,24 @@ if ! iptables -C INPUT -j FG_INPUT 2>/dev/null; then
 fi
 
 for iif in $LAN_IFS; do
+    # آدرس درگاه همان کارتی که بسته از آن آمده (LAN یا ساب‌نت جدا‌ی AP)
+    if [[ "$iif" == "$AP_IF" ]] && (( AP_ENABLED )); then
+        GW_IP="$AP_IP"
+    else
+        GW_IP="$LAN_IP"
+    fi
+
     # --- DNS: کلاینت‌ها → dnsmasq روی سرور ---
     iptables -t nat -A FG_PREROUTING -i "$iif" -p udp --dport 53 \
-            -j DNAT --to-destination "$LAN_IP":53
+            -j DNAT --to-destination "$GW_IP":53
     iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp --dport 53 \
-            -j DNAT --to-destination "$LAN_IP":53
+            -j DNAT --to-destination "$GW_IP":53
 
     # --- مقصدهای خصوصی و خود سرور از REDIRECT بیرون بمانند ---
     for net in $PRIV_NETS; do
         iptables -t nat -A FG_PREROUTING -i "$iif" -d "$net" -j RETURN
     done
-    iptables -t nat -A FG_PREROUTING -i "$iif" -d "$LAN_IP" -j RETURN
+    iptables -t nat -A FG_PREROUTING -i "$iif" -d "$GW_IP" -j RETURN
 
     # --- پورت پنل وب از ریدایرکت مستثنا شود تا از LAN باز شود ---
     iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp --dport "$PANEL_PORT" -j RETURN
@@ -206,7 +240,7 @@ for iif in $LAN_IFS; do
         for net in $PRIV_NETS 224.0.0.0/4 255.255.255.255/32; do
             iptables -t mangle -A FG_PREROUTING -i "$iif" -d "$net" -j RETURN
         done
-        iptables -t mangle -A FG_PREROUTING -i "$iif" -d "$LAN_IP" -j RETURN
+        iptables -t mangle -A FG_PREROUTING -i "$iif" -d "$GW_IP" -j RETURN
         iptables -t mangle -A FG_PREROUTING -i "$iif" -p udp \
                 -j MARK --set-mark "$UDP_MARK"
     fi
@@ -223,7 +257,9 @@ log "PREROUTING تنظیم شد (کارت‌ها: $LAN_IFS)"
 iptables -t nat -A FG_OUTPUT -m mark --mark "$XRAY_MARK" -j RETURN
 iptables -t nat -A FG_OUTPUT -o lo               -j RETURN
 iptables -t nat -A FG_OUTPUT -d "$LAN_NET"       -j RETURN
+iptables -t nat -A FG_OUTPUT -d "$AP_NET"        -j RETURN
 iptables -t nat -A FG_OUTPUT -s "$LAN_IP"        -j RETURN
+iptables -t nat -A FG_OUTPUT -s "$AP_IP"         -j RETURN
 for net in $PRIV_NETS; do
     iptables -t nat -A FG_OUTPUT -d "$net" -j RETURN
 done
@@ -294,7 +330,7 @@ if [[ -f /etc/redsocks.conf ]]; then
 fi
 
 # لاگ‌های Xray باید هم برای root (سرویس هسته) و هم برای fgpanel
-# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتن باشند.
+# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتند.
 # این اسکریپت با root اجرا می‌شود (ExecStartPre سرویس هسته و sudo پنل).
 for f in "$LOGDIR/xray-access.log" "$LOGDIR/xray.log"; do
     touch "$f" 2>/dev/null || true
@@ -303,15 +339,21 @@ for f in "$LOGDIR/xray-access.log" "$LOGDIR/xray.log"; do
 done
 
 AP_IF_LINES=""
-if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]]; then
+if (( AP_ENABLED )); then
     AP_IF_LINES="interface=$AP_IF"
+fi
+# آدرس‌های گوش‌دادن: درگاه LAN و درگاه ساب‌نت AP (هر دو)
+LISTEN_LINES="listen-address=$LAN_IP"
+if (( AP_ENABLED )); then
+    LISTEN_LINES="$LISTEN_LINES
+listen-address=$AP_IP"
 fi
 
 cat > /etc/dnsmasq.d/filtergate.conf <<EOF
 # --- تولیدشده توسط FilterGate setup-net.sh؛ دستی ویرایش نکنید ---
 interface=$LAN_IF
 $AP_IF_LINES
-listen-address=$LAN_IP
+$LISTEN_LINES
 bind-dynamic
 no-resolv
 no-hosts
