@@ -274,6 +274,15 @@ for f in "$LOGDIR/dnsmasq.log" "$LOGDIR/redsocks.log"; do
     chmod 666 "$f"
 done
 
+# لاگ‌های Xray باید هم برای root (سرویس هسته) و هم برای fgpanel
+# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتن باشند.
+# این اسکریپت با root اجرا می‌شود (ExecStartPre سرویس هسته و sudo پنل).
+for f in "$LOGDIR/xray-access.log" "$LOGDIR/xray.log"; do
+    touch "$f" 2>/dev/null || true
+    chown root:fgpanel "$f" 2>/dev/null || true
+    chmod 664 "$f" 2>/dev/null || true
+done
+
 AP_IF_LINES=""
 if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]]; then
     AP_IF_LINES="interface=$AP_IF"

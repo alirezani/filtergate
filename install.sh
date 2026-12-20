@@ -162,6 +162,12 @@ fi
 touch "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
 chmod 666 "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
 chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib" "$DEST/backups" "$DEST/ssl"
+# لاگ‌های Xray: سرویس هسته با root می‌نویسد و تست کانفیگ پنل با fgpanel —
+# هر دو باید بتوانند بنویسند (وگرنه «کانفیگ نامعتبر» هنگام فعال‌سازی لینک).
+# بعد از chown -R بالا می‌آید تا مالکیت root:fgpanel را بازنویسی نکند.
+touch "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
+chown root:fgpanel "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
+chmod 664 "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
 chown root:fgpanel "$DEST/config.env" 2>/dev/null || true
 chmod 640 "$DEST/config.env"
 ok "کاربر ساخته شد"

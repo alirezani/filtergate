@@ -665,9 +665,19 @@ def validate_config(cfg):
     # فایل تست یکتا تا دو درخواست هم‌زمان (پنل -w 2) روی هم نیفتند
     tmp = f"{BASE}/xray.check.{os.getpid()}.json"
     _prep_assets()
+    # تست کانفیگ با کاربر fgpanel اجرا می‌شود ولی فایل‌های لاگ مالک root هستند
+    # (سرویس هسته با root می‌نویسد). اگر مسیر لاگ در کانفیگ تست بماند،
+    # `xray run -test` با «open ...: permission denied» شکست می‌خورد و
+    # فعال‌سازی لینک خطای «کانفیگ نامعتبر» می‌دهد — پس در نسخه‌ی تست
+    # لاگ‌ها خاموش می‌شوند (کانفیگ اصلی دست‌نخورده می‌ماند).
+    tcfg = json.loads(json.dumps(cfg))
+    lg = tcfg.get("log")
+    if isinstance(lg, dict):
+        lg["access"] = ""
+        lg["error"] = ""
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
+            json.dump(tcfg, f, indent=2)
         r = subprocess.run([XRAY_BIN, "run", "-test", "-c", tmp],
                            capture_output=True, text=True, timeout=25,
                            env=_xray_env())
@@ -791,6 +801,11 @@ def _core_test(link):
                                      "network": "tcp,udp", "port": "0-65535"}]}
     except Exception as ex:
         return {"ok": False, "msg": f"ساخت کانفیگ ناموفق: {ex}"}
+    # در تست، لاگ‌ها خاموش (همان دلیل validate_config)
+    _lg = cfg.get("log")
+    if isinstance(_lg, dict):
+        _lg["access"] = ""
+        _lg["error"] = ""
     tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                       dir=f"{BASE}/logs")
     try:
