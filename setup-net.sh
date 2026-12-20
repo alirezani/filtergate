@@ -31,6 +31,7 @@ LAN_IP="${LAN_IP:-192.168.10.1}"
 LAN_NET="${LAN_NET:-192.168.10.0/24}"
 LAN_PREFIX="${LAN_NET#*/}"
 REDSOCKS_PORT="${REDSOCKS_PORT:-12345}"
+PANEL_PORT="${PANEL_PORT:-8080}"
 TUN_NAME="${TUN_NAME:-tun0}"
 TUN2SOCKS_BIN="${TUN2SOCKS_BIN:-/usr/local/bin/tun2socks}"
 DNS_STUB_PORT=53053
@@ -104,6 +105,11 @@ ip route flush table 200 2>/dev/null || true
 ip link set "$WAN_IF" up 2>/dev/null || true
 ip link set "$LAN_IF" up 2>/dev/null || true
 ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$LAN_IF"
+# کارت اکسس‌پوینت (اگر جدا از LAN است) هم باید IP درگاه و آدرس شبکه را داشته باشد
+if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]] && ip link show "$AP_IF" >/dev/null 2>&1; then
+    ip link set "$AP_IF" up 2>/dev/null || true
+    ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$AP_IF"
+fi
 
 sysctl -w net.ipv4.ip_forward=1               >/dev/null
 sysctl -w net.ipv4.conf.all.route_localnet=1  >/dev/null
@@ -180,6 +186,9 @@ for iif in $LAN_IFS; do
         iptables -t nat -A FG_PREROUTING -i "$iif" -d "$net" -j RETURN
     done
     iptables -t nat -A FG_PREROUTING -i "$iif" -d "$LAN_IP" -j RETURN
+
+    # --- پورت پنل وب از ریدایرکت مستثنا شود تا از LAN باز شود ---
+    iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp --dport "$PANEL_PORT" -j RETURN
 
     # --- هر TCP از کلاینت → redsocks → SOCKS5 هسته ---
     iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp \

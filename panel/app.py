@@ -1675,7 +1675,10 @@ def api_stream_traffic():
 
     def gen():
         prev = {}
-        for _ in range(1800):     # حداکثر ۳۰ دقیقه
+        # حداکثر ~۴۵ ثانیه در هر اتصال (۲۲ نمونه × ۲ ثانیه). بیشتر از این
+        # باعث می‌شد gunicorn با --timeout 60 کارگر را بکشد (WORKER TIMEOUT)؛
+        # خود EventSource در مرورگر بعد از بسته شدن، اتصال را دوباره باز می‌کند.
+        for _ in range(22):
             now = time.time()
             payload = {"t": int(now)}
             for key, iface in (("wan", wan), ("lan", lan), ("wifi", wifi)):

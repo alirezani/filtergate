@@ -440,7 +440,7 @@ def list_wifi_networks(ifname=""):
 
 def ap_status():
     """وضعیت اکسس‌پوینت"""
-    r = run(["systemctl", "is-active", "filtergate-ap"])
+    r = run(["systemctl", "is-active", "hostapd"])
     wifi = load_wifi()
     return {
         "active": r.stdout.strip() == "active",
@@ -835,10 +835,11 @@ def save_dhcp(target, data):
     return apply_dhcp(target)
 
 
-def _write_root_file(path, content):
+def _write_root_file(path, content, tmp_name=""):
     """نوشتن فایل سیستمی که پنل (کاربر fgpanel) اجازه‌ی نوشتنش را ندارد.
-    روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers)."""
-    tmp = f"{BASE}/.tmp-{os.path.basename(path)}"
+    روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers).
+    tmp_name: نام فایل موقت اگر با الگوی .tmp-<basename> یکی نباشد (مثل hostapd)."""
+    tmp = f"{BASE}/{tmp_name}" if tmp_name else f"{BASE}/.tmp-{os.path.basename(path)}"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(content)
@@ -859,9 +860,7 @@ def _ensure_lan_ip(iface):
     تا کلاینت‌های وای‌فای بتوانند DHCP/DNS بگیرند و ترافیکشان از پروکسی برود."""
     lan = load_network().get("lan", {})
     ip = lan.get("ip") or "192.168.10.1"
-    prefix = lan.get("prefix") or (lan.get("netmask") and
-                                   sum(bin(int(x)).count("1")
-                                       for x in lan["netmask"].split(".")) or 24)
+    prefix = _mask_to_prefix(lan.get("netmask") or lan.get("prefix") or "24")
     try:
         run(["ip", "addr", "replace", f"{ip}/{prefix}", "dev", iface], sudo=True)
         run(["ip", "link", "set", iface, "up"], sudo=True)
@@ -873,12 +872,14 @@ def apply_ap():
     """نوشتن hostapd.conf و ری‌استارت سرویس اکسس‌پوینت"""
     iface, conf = generate_hostapd_conf()
 
-    ok, err = _write_root_file("/etc/hostapd/filtergate.conf", conf)
+    ok, err = _write_root_file("/etc/hostapd/filtergate.conf", conf,
+                               tmp_name=".tmp-hostapd.conf")
     if not ok:
         return {"ok": False, "msg": f"نوشتن /etc/hostapd/filtergate.conf ناموفق: {err}"}
 
     ok, err = _write_root_file("/etc/default/hostapd",
-                               'DAEMON_CONF="/etc/hostapd/filtergate.conf"\n')
+                               'DAEMON_CONF="/etc/hostapd/filtergate.conf"\n',
+                               tmp_name=".tmp-hostapd.default")
     if not ok:
         return {"ok": False, "msg": f"نوشتن /etc/default/hostapd ناموفق: {err}"}
     try:
