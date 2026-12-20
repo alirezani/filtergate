@@ -109,6 +109,12 @@ ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$LAN_IF"
 if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]] && ip link show "$AP_IF" >/dev/null 2>&1; then
     ip link set "$AP_IF" up 2>/dev/null || true
     ip addr replace "$LAN_IP/$LAN_PREFIX" dev "$AP_IF"
+    # کارت AP همان ساب‌نت کارت LAN را دارد، پس کرنل برایش هم مسیر
+    # 192.168.10.0/24 می‌سازد. آن مسیر بدون metric است و همیشه از مسیر
+    # کارت LAN (metric 101) اولویت می‌گیرد → سرور جواب کلاینت‌های کابلی
+    # را به سمت Wi-Fi می‌فرستد و آن‌ها بی‌اینترنت می‌شوند.
+    # مسیر ساب‌نت کارت AP حذف می‌شود؛ خود آدرس IP می‌ماند.
+    ip route del "$LAN_NET" dev "$AP_IF" 2>/dev/null || true
 fi
 
 sysctl -w net.ipv4.ip_forward=1               >/dev/null
