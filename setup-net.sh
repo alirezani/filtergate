@@ -274,6 +274,19 @@ for f in "$LOGDIR/dnsmasq.log" "$LOGDIR/redsocks.log"; do
     chmod 666 "$f"
 done
 
+# redsocks باید روی 0.0.0.0 گوش دهد، نه 127.0.0.1:
+# بسته‌های کلاینت‌های LAN با REDIRECT به IP کارت LAN (مثلاً 192.168.10.1:12345)
+# می‌رسند، نه به 127.0.0.1. اگر local_ip=127.0.0.1 باشد، کلاینت‌ها
+# «Connection refused» می‌گیرند و اینترنت کل شبکه‌ی LAN قطع می‌شود.
+# (پورت 12345 از سمت WAN با FG_INPUT بسته است.)
+if [[ -f /etc/redsocks.conf ]]; then
+    if grep -qs '^[[:space:]]*local_ip[[:space:]]*=[[:space:]]*127\.0\.0\.1' /etc/redsocks.conf; then
+        sed -i -E 's/^([[:space:]]*local_ip[[:space:]]*=[[:space:]]*)127\.0\.0\.1/\10.0.0.0/' /etc/redsocks.conf
+        log "redsocks local_ip → 0.0.0.0 اصلاح شد"
+        systemctl try-restart redsocks 2>/dev/null || true
+    fi
+fi
+
 # لاگ‌های Xray باید هم برای root (سرویس هسته) و هم برای fgpanel
 # (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتن باشند.
 # این اسکریپت با root اجرا می‌شود (ExecStartPre سرویس هسته و sudo پنل).
