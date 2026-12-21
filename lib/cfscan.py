@@ -4,7 +4,8 @@
 #  فراتر از پینگ: TLS handshake، سرعت دانلود، تاخیر واقعی HTTP،
 #  تشخیص Colo (مرکز داده)، بررسی آلودگی (CAPTCHA/403) و رتبه‌بندی.
 #  مسیر: /opt/filtergate/lib/cfscan.py
-#  منابع رایگان: لیست رسمی CIDRهای کلودفلر (cloudflare.com/ips-v4)
+#  منابع رنج IP: رسمی کلودفلر + منابع غیررسمی (GitHub/Cloudflare Radar)
+#  و رنج دستی کاربر؛ کاربر می‌تواند تعیین کند کدام رنج‌ها اسکن شوند.
 # ============================================================
 import os, re, json, time, socket, ssl, random, subprocess, ipaddress
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 BASE = "/opt/filtergate"
 RESULT = os.environ.get("FG_CFSCAN_FILE") or f"{BASE}/cfscan.json"
 CF_V4 = "https://www.cloudflare.com/ips-v4"
+CF_V6 = "https://www.cloudflare.com/ips-v6"
 CF_TRACE = "https://www.cloudflare.com/cdn-cgi/trace"
 TEST_HOSTS = ["cloudflare.com", "speed.cloudflare.com", "www.cloudflare.com"]
 UA = "FilterGate/1.0"
@@ -26,6 +28,51 @@ DEFAULT_RANGES = [
     "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
 ]
 
+# منابع رنج IP: رسمی و غیررسمی (هر کدام آدرس متنی/JSON با لیست CIDR)
+# type: plain = هر خط یک CIDR | json = آرایه یا فیلدهای شناخته‌شده | api = POST
+SOURCES = [
+    {"id": "official-v4", "label": "کلودفلر رسمی (ips-v4)", "official": True,
+     "url": CF_V4, "type": "plain"},
+    {"id": "official-v6", "label": "کلودفلر رسمی (ips-v6)", "official": True,
+     "url": CF_V6, "type": "plain"},
+    {"id": "cf-api-ips", "label": "کلودفلر API (client/v4/ips)", "official": True,
+     "url": "https://api.cloudflare.com/client/v4/ips", "type": "cfapi"},
+    {"id": "github-cloud-ips", "label": "GitHub — jonhadfield/cloud-ips (غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/jonhadfield/cloud-ips/main/cloudflare.json",
+     "type": "json"},
+    {"id": "gh-cm-ranges", "label": "GitHub — jwyGithub/cloudflare-best-ip (رنج‌های CM، غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/jwyGithub/cloudflare-best-ip/main/config/source/cm.txt",
+     "type": "plain"},
+    {"id": "gh-extra-ranges", "label": "GitHub — cloudflare-best-ip (رنج‌های اضافه، غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/jwyGithub/cloudflare-best-ip/main/config/source/cloudflare.txt",
+     "type": "plain"},
+    {"id": "gh-ipv6-as209242", "label": "GitHub — رنج‌های IPv6 (AS209242، غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/jwyGithub/cloudflare-best-ip/main/config/source/AS209242%E5%88%97%E8%A1%A8v6.txt",
+     "type": "plain"},
+    {"id": "hostmonit-v4", "label": "HostMonit — IPهای تمیز (v4، غیررسمی)", "official": False,
+     "url": "https://api.hostmonit.com/get_optimization_ip", "type": "hostmonit",
+     "payload": {"key": "iDetkOys"}},
+    {"id": "hostmonit-v6", "label": "HostMonit — IPهای تمیز (v6، غیررسمی)", "official": False,
+     "url": "https://api.hostmonit.com/get_optimization_ip", "type": "hostmonit",
+     "payload": {"key": "iDetkOys", "type": "v6"}},
+    {"id": "cfclean-vfarid", "label": "GitHub — vfarid/cf-clean-ips (لیست IP تمیز، غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/vfarid/cf-clean-ips/main/list.json",
+     "type": "cleanlist"},
+    {"id": "ircf-cf2dns", "label": "GitHub — ircfspace/cf2dns (لیست IP تمیز، غیررسمی)",
+     "official": False,
+     "url": "https://raw.githubusercontent.com/ircfspace/cf2dns/master/list/ipv4.json",
+     "type": "cleanlist"},
+]
+
+CF_RANGES_CACHE = os.environ.get("FG_CF_RANGES") or f"{BASE}/cf_ranges.json"
+CF_SOURCES_CACHE = os.environ.get("FG_CF_SOURCES") or f"{BASE}/cf_sources.json"
+CF_SELECTED = os.environ.get("FG_CF_SELECTED") or f"{BASE}/cf_selected.json"
+
 
 # ---------- ابزار ----------
 def _http_get(url, timeout=25):
@@ -35,29 +82,202 @@ def _http_get(url, timeout=25):
         return r.read().decode("utf-8", "ignore")
 
 
+def _parse_cidrs(txt, kind="plain"):
+    """استخراج CIDR از متن (خطی، JSON، API کلودفلر یا لیست IP تمیز)"""
+    out = []
+    if kind == "cfapi":
+        try:
+            d = json.loads(txt)
+            r = (d.get("result") or {}) if isinstance(d, dict) else {}
+            out += [str(x).strip() for x in (r.get("ipv4_cidrs") or [])]
+            out += [str(x).strip() for x in (r.get("ipv6_cidrs") or [])]
+        except Exception:
+            pass
+    elif kind in ("json", "cleanlist"):
+        try:
+            d = json.loads(txt)
+            items = d
+            if isinstance(d, dict):
+                items = (d.get("ranges") or d.get("ipv4") or d.get("ips")
+                         or d.get("data") or d.get("info") or [])
+                if not items:
+                    for k in ("v4", "result", "ipv6"):
+                        if d.get(k):
+                            items = d[k]
+                            break
+            for it in (items or []):
+                if isinstance(it, str):
+                    out.append(it.strip())
+                elif isinstance(it, dict):
+                    c = it.get("cidr") or it.get("ip") or it.get("range")
+                    if c:
+                        out.append(str(c).strip())
+        except Exception:
+            pass
+    if not out:
+        out = [l.strip() for l in txt.splitlines() if l.strip()]
+    good = []
+    for c in out:
+        c = c.split("#")[0].strip()
+        if re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", c) or re.match(r"^[0-9a-fA-F:]+/\d+$", c):
+            good.append(c)
+        elif re.match(r"^\d+\.\d+\.\d+\.\d+$", c) or re.match(r"^[0-9a-fA-F:]+:[0-9a-fA-F:]*$", c):
+            # IP تک: به /32 یا /128 تبدیل می‌شود
+            try:
+                ipaddress.ip_address(c)
+                good.append(c + ("/32" if "." in c else "/128"))
+            except Exception:
+                pass
+    return good
+
+
+def sources_list(refresh=False):
+    """
+    فهرست منابع رنج IP با وضعیت کش و تعداد رنج.
+    خروجی: [{id,label,official,url,type,count,ts,ok}]
+    """
+    cache = {}
+    try:
+        cache = json.load(open(CF_SOURCES_CACHE, encoding="utf-8"))
+    except Exception:
+        cache = {}
+    out = []
+    for s in SOURCES:
+        c = cache.get(s["id"], {})
+        out.append({
+            "id": s["id"], "label": s["label"], "official": s["official"],
+            "url": s["url"], "type": s["type"],
+            "count": len(c.get("ranges", [])), "ts": c.get("ts", 0),
+            "ok": bool(c.get("ranges")),
+        })
+    if refresh:
+        out = [dict(x, **{}) for x in out]
+    return out
+
+
+def fetch_source(sid, timeout=20):
+    """دانلود رنج‌های یک منبع مشخص و ذخیره در کش"""
+    src = next((s for s in SOURCES if s["id"] == sid), None)
+    if not src:
+        return {"ok": False, "msg": "منبع ناشناخته", "ranges": []}
+    try:
+        if src["type"] == "hostmonit":
+            # API نیاز به POST با کلید دارد (رنج نیست: IPهای تمیز → /32 و /128)
+            data = json.dumps(src.get("payload") or {}).encode()
+            req = __import__("urllib.request", fromlist=["Request"]).Request(
+                src["url"], data=data,
+                headers={"User-Agent": UA, "Content-Type": "application/json",
+                         "Origin": "https://stock.hostmonit.com",
+                         "Referer": "https://stock.hostmonit.com/CloudFlareYes"})
+            with __import__("urllib.request", fromlist=["urlopen"]).urlopen(req, timeout=timeout) as r:
+                txt = r.read().decode("utf-8", "ignore")
+            rng = _parse_cidrs(txt, "cleanlist")
+        else:
+            txt = _http_get(src["url"], timeout=timeout)
+            rng = _parse_cidrs(txt, src["type"])
+        if not rng:
+            return {"ok": False, "msg": "هیچ CIDR معتبری یافت نشد", "ranges": []}
+        cache = {}
+        try:
+            cache = json.load(open(CF_SOURCES_CACHE, encoding="utf-8"))
+        except Exception:
+            pass
+        cache[sid] = {"ts": int(time.time()), "ranges": rng, "url": src["url"]}
+        json.dump(cache, open(CF_SOURCES_CACHE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        return {"ok": True, "msg": f"{len(rng)} رنج از {src['label']}", "ranges": rng}
+    except Exception as ex:
+        return {"ok": False, "msg": str(ex)[:120], "ranges": []}
+
+
+def fetch_all_sources(timeout=20):
+    """دانلود همه‌ی منابع (رسمی + غیررسمی)"""
+    res = []
+    for s in SOURCES:
+        r = fetch_source(s["id"], timeout=timeout)
+        res.append({"id": s["id"], "label": s["label"], "ok": r["ok"],
+                    "msg": r["msg"], "count": len(r.get("ranges", []))})
+    return res
+
+
+def all_ranges(use_sources=True, ipv4_only=False):
+    """
+    همه‌ی رنج‌های شناخته‌شده (رسمی + غیررسمی + پیش‌فرض داخلی).
+    خروجی: لیست یکتای CIDR مرتب‌شده.
+    """
+    out = list(DEFAULT_RANGES)
+    if use_sources:
+        try:
+            cache = json.load(open(CF_SOURCES_CACHE, encoding="utf-8"))
+            for sid, c in cache.items():
+                for r in c.get("ranges", []):
+                    out.append(r)
+        except Exception:
+            pass
+    seen, uniq = set(), []
+    for r in out:
+        if r in seen:
+            continue
+        seen.add(r)
+        if ipv4_only and ":" in r:
+            continue
+        uniq.append(r)
+    return uniq
+
+
 def ranges():
     """CIDRهای فعلی کلودفلر (کش می‌شود؛ در نبود اینترنت از لیست پیش‌فرض)"""
-    cache = os.environ.get("FG_CF_RANGES") or f"{BASE}/cf_ranges.json"
     try:
-        d = json.load(open(cache, encoding="utf-8"))
+        d = json.load(open(CF_RANGES_CACHE, encoding="utf-8"))
         if time.time() - d.get("ts", 0) < 86400 * 7 and d.get("v4"):
             return d["v4"], "cache"
     except Exception:
         pass
     try:
         txt = _http_get(CF_V4, timeout=20)
-        v4 = [l.strip() for l in txt.splitlines() if re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", l.strip())]
+        v4 = _parse_cidrs(txt, "plain")
         if v4:
-            json.dump({"ts": int(time.time()), "v4": v4}, open(cache, "w"))
+            json.dump({"ts": int(time.time()), "v4": v4}, open(CF_RANGES_CACHE, "w"))
             return v4, "online"
     except Exception:
         pass
     return DEFAULT_RANGES, "builtin"
 
 
-def gen_ips(count=200, cidrs=None):
+# ---------- انتخاب رنج توسط کاربر ----------
+def load_selected():
+    """رنج‌های انتخاب‌شده برای اسکن (خالی = همه)"""
+    try:
+        d = json.load(open(CF_SELECTED, encoding="utf-8"))
+        return d.get("ranges") or []
+    except Exception:
+        return []
+
+
+def save_selected(rngs):
+    """ذخیره‌ی رنج‌های انتخاب‌شده (اعتبارسنجی CIDR)"""
+    clean = []
+    for r in (rngs or []):
+        r = str(r).strip()
+        if not r:
+            continue
+        try:
+            ipaddress.ip_network(r, strict=False)
+            clean.append(r)
+        except Exception:
+            continue
+    json.dump({"ts": int(time.time()), "ranges": clean},
+              open(CF_SELECTED, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    return clean
+
+
+def gen_ips(count=200, cidrs=None, use_selected=True):
     """انتخاب تصادفی IP از رنج‌های کلودفلر (با وزن به رنج‌های پرکاربرد)"""
-    cidrs = cidrs or ranges()[0]
+    if not cidrs:
+        cidrs = load_selected() if use_selected else []
+    if not cidrs:
+        cidrs = all_ranges()
+    if not cidrs:
+        cidrs = ranges()[0]
     out = set()
     guard = 0
     while len(out) < count and guard < count * 20:
@@ -71,40 +291,116 @@ def gen_ips(count=200, cidrs=None):
             continue
         # IPهای لبه معمولاً در میانه‌ی رنج هستند
         n = random.randint(1, max(1, net.num_addresses - 2))
-        out.add(str(net.network_address + n))
+        ip = net.network_address + n
+        if ip.version != 4:
+            continue          # اسکن TCP/TLS فعلاً IPv4 است
+        out.add(str(ip))
     return sorted(out)
 
 
+# ---------- مسیر خروج (تونل) ----------
+# اسکن باید فقط از اینترنتِ ورودیِ فیلترشده (تونل Xray) رد شود، نه مستقیم از WAN.
+SOCKS_HOST = os.environ.get("FG_SOCKS_HOST", "127.0.0.1")
+SOCKS_PORT = int(os.environ.get("FG_SOCKS_PORT", "1080") or 1080)
+USE_TUNNEL = os.environ.get("FG_CFSCAN_TUNNEL", "1") not in ("0", "false", "no", "")
+
+
+def tunnel_ok(timeout=3.0):
+    """آیا SOCKS5 لوکال (Xray) زنده است؟"""
+    try:
+        s = socket.create_connection((SOCKS_HOST, SOCKS_PORT), timeout)
+        s.sendall(b"\x05\x01\x00")
+        rep = s.recv(2)
+        s.close()
+        return bool(rep) and rep[0] == 5 and rep[1] == 0
+    except Exception:
+        return False
+
+
+def _socks_open(ip, port, timeout=4.0):
+    """اتصال TCP به (ip,port) از طریق SOCKS5 لوکال — خروجی: سوکت متصل"""
+    s = socket.create_connection((SOCKS_HOST, SOCKS_PORT), timeout)
+    s.settimeout(timeout)
+    s.sendall(b"\x05\x01\x00")
+    rep = s.recv(2)
+    if not rep or rep[0] != 5 or rep[1] != 0:
+        s.close()
+        raise OSError("socks auth failed")
+    try:
+        addr = socket.inet_aton(ip)
+        req = b"\x05\x01\x00\x01" + addr + int(port).to_bytes(2, "big")
+    except Exception:
+        host = ip.encode()
+        req = b"\x05\x01\x00\x03" + bytes([len(host)]) + host + int(port).to_bytes(2, "big")
+    s.sendall(req)
+    rep = s.recv(4)
+    if len(rep) < 2 or rep[0] != 5:
+        s.close()
+        raise OSError("socks bad reply")
+    if rep[1] != 0:
+        s.close()
+        raise OSError(f"socks connect failed ({rep[1]})")
+    # دور ریختن آدرس برگشتی
+    atyp = rep[3] if len(rep) > 3 else 1
+    if atyp == 1:
+        s.recv(4 + 2)
+    elif atyp == 3:
+        n = s.recv(1)[0]
+        s.recv(n + 2)
+    else:
+        s.recv(16 + 2)
+    return s
+
+
 # ---------- تست‌ها ----------
+def _open(ip, port, timeout=4.0):
+    """اتصال به مقصد: از طریق تونل (SOCKS5 لوکال) یا مستقیم (اگر تونل خاموش باشد)"""
+    if USE_TUNNEL:
+        return _socks_open(ip, port, timeout)
+    return socket.create_connection((ip, port), timeout)
+
+
 def tcp_ms(ip, port=443, timeout=2.5):
     try:
         t0 = time.time()
-        s = socket.create_connection((ip, port), timeout)
+        s = _open(ip, port, timeout)
         s.close()
         return round((time.time() - t0) * 1000, 1)
     except Exception:
         return None
 
 
-def tls_ms(ip, sni="cloudflare.com", port=443, timeout=4.0):
-    """TLS handshake واقعی + بررسی اعتبار گواهی"""
-    try:
-        ctx = ssl.create_default_context()
-        t0 = time.time()
-        with socket.create_connection((ip, port), timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=sni) as ss:
-                ms = round((time.time() - t0) * 1000, 1)
-                cert = ss.getpeercert() or {}
-                cn = ""
-                for t in cert.get("subject", ()):
-                    for k, v in t:
-                        if k == "commonName":
-                            cn = v
-                return {"ms": ms, "cn": cn,
-                        "issuer": str(cert.get("issuer", ""))[:80],
-                        "notAfter": cert.get("notAfter", "")}
-    except Exception as ex:
-        return {"error": str(ex)[:120]}
+def tls_ms(ip, sni="cloudflare.com", port=443, timeout=4.0, tries=2):
+    """TLS handshake واقعی + بررسی اعتبار گواهی (با تلاش مجدد؛
+    بعضی IPهای کلودفلر در لبه‌ی ایران ناپایدارند و بار اول timeout می‌دهند)"""
+    last = None
+    for _ in range(max(1, tries)):
+        try:
+            ctx = ssl.create_default_context()
+            t0 = time.time()
+            sock = _open(ip, port, timeout)
+            with sock:
+                with ctx.wrap_socket(sock, server_hostname=sni) as ss:
+                    ms = round((time.time() - t0) * 1000, 1)
+                    cert = ss.getpeercert() or {}
+                    cn = ""
+                    for t in cert.get("subject", ()):
+                        for k, v in t:
+                            if k == "commonName":
+                                cn = v
+                    return {"ms": ms, "cn": cn,
+                            "issuer": str(cert.get("issuer", ""))[:80],
+                            "notAfter": cert.get("notAfter", "")}
+        except Exception as ex:
+            last = ex
+    return {"error": str(last)[:120]}
+
+
+def _curl_base():
+    """سوئیچ‌های مشترک curl: در حالت تونل از SOCKS5 لوکال رد شود"""
+    if USE_TUNNEL:
+        return ["--socks5-hostname", f"{SOCKS_HOST}:{SOCKS_PORT}"]
+    return []
 
 
 def http_trace(ip, sni="cloudflare.com", port=443, timeout=6):
@@ -112,7 +408,8 @@ def http_trace(ip, sni="cloudflare.com", port=443, timeout=6):
     try:
         t0 = time.time()
         r = subprocess.run(
-            ["curl", "-s", "--max-time", str(timeout), "--resolve", f"{sni}:{port}:{ip}",
+            ["curl", "-s"] + _curl_base() +
+            ["--max-time", str(timeout), "--resolve", f"{sni}:{port}:{ip}",
              "-w", "\n%{http_code} %{time_total}", f"https://{sni}/cdn-cgi/trace"],
             capture_output=True, text=True, timeout=timeout + 4)
         body = r.stdout or ""
@@ -139,7 +436,8 @@ def speed_mbps(ip, sni="speed.cloudflare.com", port=443, seconds=8):
     """سرعت دانلود واقعی از یک IP مشخص (بایت/ثانیه → Mbps)"""
     try:
         r = subprocess.run(
-            ["curl", "-sS", "-o", os.devnull, "--max-time", str(seconds),
+            ["curl", "-sS", "-o", os.devnull] + _curl_base() +
+            ["--max-time", str(seconds),
              "--resolve", f"{sni}:{port}:{ip}",
              "-w", "SIZE=%{size_download} TIME=%{time_total}",
              f"https://{sni}/__down?bytes=10000000"],
@@ -158,8 +456,25 @@ def speed_mbps(ip, sni="speed.cloudflare.com", port=443, seconds=8):
             m = re.search(r"after (\d+) milliseconds", r.stderr or "")
             sec = float(m.group(1)) / 1000 if m else float(seconds)
         # با --max-time دانلود نیمه‌کاره قطع می‌شود؛ همان بایت‌های دریافت‌شده
-        # هم سرعت واقعی را نشان می‌دهند (حداقل ۲۰ کیلوبایت = اتصال زنده)
-        if size > 20000 and sec > 0:
+        # هم سرعت واقعی را نشان می‌دهند.
+        # نکته: در حالت تونل (SOCKS5) گاهی درخواست ۱۰ مگابایتی با «SIZE=1»
+        # برمی‌گردد (قطع زودهنگام). آن را یک بار با حجم کمتر دوباره امتحان می‌کنیم.
+        if size is None or size < 20000:
+            r2 = subprocess.run(
+                ["curl", "-sS", "-o", os.devnull] + _curl_base() +
+                ["--max-time", str(seconds),
+                 "--resolve", f"{sni}:{port}:{ip}",
+                 "-w", "SIZE=%{size_download} TIME=%{time_total}",
+                 f"https://{sni}/__down?bytes=2000000"],
+                capture_output=True, text=True, timeout=seconds + 12)
+            out2 = r2.stdout or ""
+            m1 = re.search(r"SIZE=(\d+)", out2)
+            m2 = re.search(r"TIME=([0-9.]+)", out2)
+            if m1:
+                size = float(m1.group(1))
+            if m2:
+                sec = float(m2.group(1))
+        if size is not None and size > 2000 and sec > 0:
             return round((size * 8) / (sec * 1_000_000), 2)
     except Exception:
         pass
@@ -170,7 +485,8 @@ def is_dirty(ip, sni="cloudflare.com", port=443, timeout=6):
     """آلودگی: پاسخ 403/1020/CAPTCHA یا عدم پاسخ trace"""
     try:
         r = subprocess.run(
-            ["curl", "-s", "-o", os.devnull, "--max-time", str(timeout),
+            ["curl", "-s", "-o", os.devnull] + _curl_base() +
+            ["--max-time", str(timeout),
              "--resolve", f"{sni}:{port}:{ip}", "-w", "%{http_code}",
              f"https://{sni}/"], capture_output=True, text=True, timeout=timeout + 4)
         code = (r.stdout or "").strip()
@@ -202,16 +518,21 @@ def score_row(row):
 
 
 # ---------- اسکن ----------
-def scan(count=100, ports=None, deep=8, timeout=2.5, do_speed=True, progress=None):
+def scan(count=100, ports=None, deep=8, timeout=2.5, do_speed=True, progress=None,
+         cidrs=None, use_selected=True):
     """
     مرحله ۱: TCP روی پورت‌ها → مرحله ۲: TLS برای بهترین‌ها →
     مرحله ۳: trace (Colo/آلودگی) → مرحله ۴: سرعت برای «deep» مورد برتر
+    cidrs: لیست CIDR برای اسکن (None = انتخاب کاربر یا همه‌ی رنج‌ها)
     """
     ports = ports or [443]
-    ips = gen_ips(count)
+    used = cidrs or (load_selected() if use_selected else [])
+    if not used:
+        used = all_ranges(ipv4_only=True)
+    ips = gen_ips(count, cidrs=used)
     rows = []
     if progress:
-        progress(f"{len(ips)} IP انتخاب شد — تست TCP روی پورت {','.join(map(str, ports))}")
+        progress(f"{len(ips)} IP از {len(used)} رنج انتخاب شد — تست TCP روی پورت {','.join(map(str, ports))}")
 
     def job(ip):
         best = None
@@ -246,9 +567,31 @@ def scan(count=100, ports=None, deep=8, timeout=2.5, do_speed=True, progress=Non
             r["tls_err"] = (t or {}).get("error", "")
         return r
 
-    with ThreadPoolExecutor(max_workers=16) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         top = list(ex.map(tls_job, top))
     alive = [r for r in top if r.get("tls_ms")]
+    # اگر تعداد سالم‌ها کم بود، از بقیه‌ی IPهای پاسخ‌داده هم TLS بگیر
+    # (در ایران بخشی از IPهای لبه handshake را timeout می‌کنند)
+    tried = len(top)
+    rounds = 0
+    while len(alive) < min(deep * 2, 16) and len(rows) > tried and rounds < 3:
+        rest = rows[tried:tried + 40]
+        tried += len(rest)
+        rounds += 1
+        if progress:
+            progress(f"فقط {len(alive)} IP سالم — تست TLS روی {len(rest)} IP دیگر")
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            rest = list(ex.map(tls_job, rest))
+        alive += [r for r in rest if r.get("tls_ms")]
+    # اگر باز هم نتیجه کم بود، یک دور دیگر با تلاش مجدد بیشتر
+    if len(alive) < 3 and len(rows) > tried:
+        rest = rows[tried:tried + 60]
+        tried += len(rest)
+        if progress:
+            progress(f"تعداد سالم کم است — دور نهایی TLS روی {len(rest)} IP")
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            rest = list(ex.map(lambda r: tls_job(r), rest))
+        alive += [r for r in rest if r.get("tls_ms")]
     if progress:
         progress(f"{len(alive)} IP با TLS سالم — بررسی Colo و آلودگی")
 
@@ -282,6 +625,9 @@ def scan(count=100, ports=None, deep=8, timeout=2.5, do_speed=True, progress=Non
     out = {"ok": True, "ts": int(time.time()), "tested": len(ips),
            "answered": len(rows), "rows": alive[:60],
            "ranges_source": ranges()[1],
+           "ranges_used": len(used),
+           "ranges_selected": len(load_selected()),
+           "ranges_list": used[:400],
            "best": alive[0] if alive else None}
     try:
         json.dump(out, open(RESULT, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -320,3 +666,13 @@ if __name__ == "__main__":
     elif cmd == "ranges":
         r, src = ranges()
         print(json.dumps({"source": src, "count": len(r), "ranges": r}, indent=1))
+    elif cmd == "sources":
+        print(json.dumps(sources_list(), ensure_ascii=False, indent=1))
+    elif cmd == "fetch":
+        sid = sys.argv[2] if len(sys.argv) > 2 else "official-v4"
+        print(json.dumps(fetch_source(sid), ensure_ascii=False, indent=1)[:4000])
+    elif cmd == "allranges":
+        r = all_ranges()
+        print(json.dumps({"count": len(r), "ranges": r}, ensure_ascii=False, indent=1)[:4000])
+    elif cmd == "selected":
+        print(json.dumps({"ranges": load_selected()}, ensure_ascii=False, indent=1))
