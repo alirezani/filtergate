@@ -1011,6 +1011,15 @@ def api_ddns_update():
 # ---------- اسکن IP کلودفلر ----------
 CF_JOB = {"running": False, "log": [], "result": None}
 
+def _valid_cidr(c):
+    """اعتبارسنجی CIDR/آی‌پی برای انتخاب رنج"""
+    import ipaddress
+    try:
+        ipaddress.ip_network(str(c).strip(), strict=False)
+        return True
+    except Exception:
+        return False
+
 @app.route("/api/cfscan", methods=["GET"])
 @login_required
 def api_cfscan_cached():
@@ -1018,7 +1027,66 @@ def api_cfscan_cached():
         return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
     return jsonify({"cached": cfscan.cached(), "job": CF_JOB,
                     "ranges": {"source": cfscan.ranges()[1],
-                               "count": len(cfscan.ranges()[0])}})
+                               "count": len(cfscan.ranges()[0])},
+                    "sources": cfscan.sources_list(),
+                    "all": {"count": len(cfscan.all_ranges()),
+                            "v4": len(cfscan.all_ranges(ipv4_only=True))},
+                    "selected": cfscan.load_selected()})
+
+# ---------- منابع رنج IP کلودفلر ----------
+@app.route("/api/cfscan/sources", methods=["GET"])
+@login_required
+def api_cfscan_sources():
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    return jsonify({"ok": True, "sources": cfscan.sources_list(),
+                    "all": {"count": len(cfscan.all_ranges()),
+                            "v4": len(cfscan.all_ranges(ipv4_only=True))}})
+
+@app.route("/api/cfscan/sources", methods=["POST"])
+@login_required
+def api_cfscan_sources_fetch():
+    """دانلود رنج‌ها: یک منبع (id) یا همه (all)"""
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    d = request.get_json(force=True) or {}
+    sid = (d.get("id") or "").strip()
+    if sid == "all" or not sid:
+        res = cfscan.fetch_all_sources()
+        return jsonify({"ok": True, "results": res,
+                        "sources": cfscan.sources_list(),
+                        "all": {"count": len(cfscan.all_ranges()),
+                                "v4": len(cfscan.all_ranges(ipv4_only=True))}})
+    r = cfscan.fetch_source(sid)
+    return jsonify({"ok": r["ok"], "msg": r.get("msg", ""),
+                    "id": sid, "count": len(r.get("ranges", [])),
+                    "sources": cfscan.sources_list(),
+                    "all": {"count": len(cfscan.all_ranges()),
+                            "v4": len(cfscan.all_ranges(ipv4_only=True))}})
+
+@app.route("/api/cfscan/ranges", methods=["GET"])
+@login_required
+def api_cfscan_ranges():
+    """فهرست همه‌ی رنج‌ها + انتخاب فعلی"""
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    return jsonify({"ok": True, "ranges": cfscan.all_ranges(),
+                    "v4": cfscan.all_ranges(ipv4_only=True),
+                    "selected": cfscan.load_selected()})
+
+@app.route("/api/cfscan/ranges", methods=["POST"])
+@login_required
+def api_cfscan_ranges_save():
+    """ذخیره‌ی رنج‌های انتخاب‌شده (خالی = همه)"""
+    if cfscan is None:
+        return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
+    d = request.get_json(force=True) or {}
+    rngs = d.get("ranges") or []
+    if isinstance(rngs, str):
+        rngs = [x.strip() for x in re.split(r"[\s,;]+", rngs) if x.strip()]
+    clean = cfscan.save_selected(rngs)
+    return jsonify({"ok": True, "selected": clean, "count": len(clean),
+                    "msg": f"{len(clean)} رنج ذخیره شد" if clean else "انتخاب پاک شد (همه‌ی رنج‌ها اسکن می‌شوند)"})
 
 @app.route("/api/cfscan", methods=["POST"])
 @login_required
@@ -1027,18 +1095,27 @@ def api_cfscan_run():
         return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
     if CF_JOB["running"]:
         return jsonify(ok=False, msg="یک اسکن در حال اجراست")
+    # اسکن فقط باید از تونل (اینترنت ورودی فیلترشده) رد شود
+    if getattr(cfscan, "USE_TUNNEL", False) and not cfscan.tunnel_ok():
+        return jsonify(ok=False, msg="تونل Xray فعال نیست — اسکن فقط از طریق تونل انجام می‌شود")
     d = request.get_json(force=True) or {}
-    count = max(10, min(600, int(d.get("count") or 120)))
+    count = max(10, min(50000, int(d.get("count") or 120)))
     ports = d.get("ports") or [443]
     ports = [int(p) for p in ports if str(p).isdigit()][:6] or [443]
     deep = max(1, min(20, int(d.get("deep") or 8)))
     speed = bool(d.get("speed", True))
+    cidrs = d.get("ranges")
+    if isinstance(cidrs, str):
+        cidrs = [x.strip() for x in re.split(r"[\s,;]+", cidrs) if x.strip()]
+    if cidrs:
+        cidrs = [c for c in cidrs if _valid_cidr(c)]
 
     def worker():
         CF_JOB.update(running=True, log=[], result=None)
         try:
             r = cfscan.scan(count, ports, deep, do_speed=speed,
-                            progress=lambda m: CF_JOB["log"].append(m))
+                            progress=lambda m: CF_JOB["log"].append(m),
+                            cidrs=cidrs or None)
             CF_JOB["result"] = r
         except Exception as ex:
             CF_JOB["log"].append(f"خطا: {ex}")
