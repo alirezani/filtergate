@@ -573,7 +573,7 @@
         <p class="muted" style="margin:0 0 12px">{{ t.get('cf.desc', 'IPهای تمیز کلودفلر را پیدا می‌کند: پینگ، TLS، سرعت دانلود و Colo.') }}</p>
         <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:10px">
           <label style="min-width:120px">تعداد IP
-            <input id="cfCount" type="number" value="120" min="10" max="600" style="width:90px"></label>
+            <input id="cfCount" type="number" value="120" min="10" max="50000" style="width:90px"></label>
           <label>پورت‌ها
             <input id="cfPorts" dir="ltr" value="443" style="width:170px" placeholder="443,2053,8443"></label>
           <label>سنجش سرعت
@@ -584,6 +584,42 @@
           <span class="muted" id="cfMsg"></span>
         </div>
         <div class="upd-box" id="cfLog" hidden></div>
+      </div>
+      <div class="card">
+        <h2>منابع رنج IP <span class="muted" id="cfSrcMeta"></span></h2>
+        <p class="muted" style="margin:0 0 10px">
+          رنج‌ها از منابع رسمی و غیررسمی دانلود می‌شوند و در فهرست زیر جمع می‌شوند.
+          هر منبع را می‌توانی جداگانه به‌روز کنی.
+        </p>
+        <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px">
+          <button class="primary" onclick="cfFetchSources('all')">دانلود همه‌ی منابع</button>
+          <button onclick="cfLoadSources()">بارگذاری فهرست</button>
+          <span class="muted" id="cfSrcMsg"></span>
+        </div>
+        <table>
+          <thead><tr><th>منبع</th><th>نوع</th><th>تعداد رنج</th><th>آخرین به‌روزرسانی</th><th></th></tr></thead>
+          <tbody id="cfSrcBody"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>انتخاب رنج برای اسکن <span class="muted" id="cfSelMeta"></span></h2>
+        <p class="muted" style="margin:0 0 10px">
+          رنج‌هایی که تیک می‌زنی اسکن می‌شوند. اگر هیچ رنجی انتخاب نشود، همه‌ی رنج‌ها اسکن می‌شوند.
+        </p>
+        <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px">
+          <button onclick="cfSelAll(true)">انتخاب همه</button>
+          <button onclick="cfSelAll(false)">پاک کردن انتخاب</button>
+          <button class="primary" onclick="cfSaveSel()">ذخیره‌ی انتخاب</button>
+          <span class="muted" id="cfSelMsg"></span>
+        </div>
+        <div class="fld" style="margin-bottom:8px">
+          <label>افزودن رنج دستی <span class="muted">(CIDR، با کاما یا فاصله)</span></label>
+          <input id="cfSelAdd" dir="ltr" placeholder="104.16.0.0/13, 172.64.0.0/13">
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <button class="sm" onclick="cfSelAddManual()">افزودن به فهرست</button>
+        </div>
+        <div class="upd-box" id="cfRangeBox" style="max-height:260px;direction:ltr;text-align:left"></div>
       </div>
       <div class="card">
         <h2>نتیجه <span class="muted" id="cfMeta"></span></h2>
@@ -1218,6 +1254,7 @@ document.querySelectorAll('nav button').forEach(b => {
       core: () => { loadCore(); loadPsiphonCfg(); },
       config: loadCfg, clients: loadClients,
       users: loadUsers, cdn: loadCdn, logs: () => loadLog(logWhich),
+      cfscan: () => { cfLoad(); cfLoadSources(); },
       network: loadNet, wifi: loadNet, vpn: () => { loadVpn(); loadWarp(); },
       history: loadHistory, routing: loadBypass, limits: loadLimits,
       backup: loadBackup, security: loadSecurity, notify: loadNotify,
@@ -2736,12 +2773,93 @@ function cfRender(res) {
 async function cfLoad() {
   const r = await api('/api/cfscan');
   if (r.cached) cfRender(r.cached);
+  if (r.sources) cfRenderSources(r.sources, r.all);
+  if (r.selected) CF_SELECTED = r.selected;
   if (r.job && r.job.running) cfPoll();
+}
+let CF_SELECTED = [];
+let CF_RANGES = [];
+let CF_SOURCES = [];
+
+function cfRenderSources(list, all) {
+  CF_SOURCES = list || [];
+  if (all) $('cfSrcMeta').textContent = `(${all.v4} رنج IPv4 از ${all.count} رنج کل)`;
+  $('cfSrcBody').innerHTML = CF_SOURCES.length ? CF_SOURCES.map(s => `<tr>
+      <td>${esc(s.label)}</td>
+      <td>${s.official ? '<span class="badge on">رسمی</span>' : '<span class="badge off">غیررسمی</span>'}</td>
+      <td dir="ltr">${s.count || 0}</td>
+      <td dir="ltr">${s.ts ? new Date(s.ts * 1000).toLocaleString('fa-IR') : '—'}</td>
+      <td><button class="sm ghost" onclick="cfFetchSources('${esc(s.id)}')">به‌روزرسانی</button></td>
+    </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">منبعی نیست</td></tr>';
+}
+async function cfLoadSources() {
+  const r = await api('/api/cfscan/sources');
+  if (!r.ok) { toast(r.msg || 'خطا', true); return; }
+  cfRenderSources(r.sources, r.all);
+  $('cfSrcMsg').textContent = 'فهرست بارگذاری شد';
+  cfLoadRanges();
+}
+async function cfFetchSources(id) {
+  $('cfSrcMsg').textContent = id === 'all' ? 'در حال دانلود همه‌ی منابع…' : 'در حال دانلود…';
+  const r = await api('/api/cfscan/sources', {method:'POST', headers:{'Content-Type':'application/json'},
+                                             body: JSON.stringify({id})});
+  if (r.results) {
+    const ok = r.results.filter(x => x.ok).length;
+    $('cfSrcMsg').textContent = `${ok} از ${r.results.length} منبع به‌روز شد`;
+  } else {
+    $('cfSrcMsg').textContent = r.ok ? (r.msg || 'به‌روز شد') : ('خطا: ' + (r.msg || ''));
+  }
+  if (r.sources) cfRenderSources(r.sources, r.all);
+  cfLoadRanges();
+}
+async function cfLoadRanges() {
+  const r = await api('/api/cfscan/ranges');
+  if (!r.ok) return;
+  CF_RANGES = r.ranges || [];
+  CF_SELECTED = r.selected || [];
+  cfRenderRanges();
+}
+function cfRenderRanges() {
+  const sel = new Set(CF_SELECTED);
+  $('cfSelMeta').textContent = `(${CF_RANGES.length} رنج — ${sel.size} انتخاب‌شده)`;
+  const box = $('cfRangeBox');
+  if (!box) return;
+  box.innerHTML = CF_RANGES.length ? CF_RANGES.map(x => `<label style="display:block;cursor:pointer;padding:1px 0">
+      <input type="checkbox" ${sel.has(x) ? 'checked' : ''} onchange="cfToggleRange('${esc(x)}', this.checked)" style="width:auto;margin-right:6px">
+      <span dir="ltr">${esc(x)}</span></label>`).join('')
+    : '<div class="muted">رنجی نیست — ابتدا منابع را دانلود کن</div>';
+}
+function cfToggleRange(x, on) {
+  const i = CF_SELECTED.indexOf(x);
+  if (on && i < 0) CF_SELECTED.push(x);
+  if (!on && i >= 0) CF_SELECTED.splice(i, 1);
+}
+function cfSelAll(on) {
+  CF_SELECTED = on ? CF_RANGES.slice() : [];
+  cfRenderRanges();
+}
+function cfSelAddManual() {
+  const v = ($('cfSelAdd').value || '').split(/[\s,;]+/).filter(Boolean);
+  if (!v.length) return;
+  v.forEach(x => { if (!CF_SELECTED.includes(x)) { CF_SELECTED.push(x);
+    if (!CF_RANGES.includes(x)) CF_RANGES.push(x); } });
+  $('cfSelAdd').value = '';
+  cfRenderRanges();
+  toast(v.length + ' رنج اضافه شد');
+}
+async function cfSaveSel() {
+  const r = await api('/api/cfscan/ranges', {method:'POST', headers:{'Content-Type':'application/json'},
+                                            body: JSON.stringify({ranges: CF_SELECTED})});
+  $('cfSelMsg').textContent = r.msg || '';
+  if (r.ok) toast(r.msg || 'ذخیره شد');
+  cfRenderRanges();
 }
 async function cfScan() {
   const ports = ($('cfPorts').value || '443').split(/[\s,]+/).filter(Boolean).map(Number);
   const body = {count: +$('cfCount').value || 120, ports: ports.length ? ports : [443],
                 deep: +$('cfDeep').value || 8, speed: $('cfSpeed').checked};
+  if (CF_SELECTED.length) body.ranges = CF_SELECTED;
   $('cfLog').hidden = false;
   $('cfLog').textContent = 'در حال شروع…';
   const r = await api('/api/cfscan', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -2766,8 +2884,9 @@ function cfPoll() {
   }, 2000);
 }
 function cfCopy(ip, port) {
-  const txt = ip + ':' + port;
-  navigator.clipboard ? navigator.clipboard.writeText(txt) : null;
+  // فقط IP کپی می‌شود (پورت کپی نمی‌شود)
+  const txt = String(ip);
+  if (navigator.clipboard) navigator.clipboard.writeText(txt);
   toast('کپی شد: ' + txt);
 }
 
