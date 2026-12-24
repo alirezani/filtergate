@@ -47,7 +47,9 @@ normalize() {
     fi
 }
 for _f in "$SRC_DIR"/*.sh "$SRC_DIR"/*.service "$SRC_DIR"/*.timer \
-          "$SRC_DIR"/config.env "$SRC_DIR"/lib/*.py "$SRC_DIR"/panel/*.py; do
+          "$SRC_DIR"/config.env "$SRC_DIR"/redsocks.conf "$SRC_DIR"/psiphon.config \
+          "$SRC_DIR"/panel/templates/index.html \
+          "$SRC_DIR"/lib/*.py "$SRC_DIR"/panel/*.py; do
     normalize "$_f"
 done
 
@@ -105,10 +107,21 @@ cp -r "$SRC_DIR/panel/"*   "$DEST/panel/"
 # فایل‌های کمکی که ممکن است نبودنشان باعث خطای سرویس شود
 [ -f /etc/resolv.conf ] || echo "nameserver 1.1.1.1" > /etc/resolv.conf
 cp    "$SRC_DIR/lib/"*     "$DEST/lib/"
-cp    "$SRC_DIR/config.env"     "$DEST/config.env"
+FRESH=1
+if [[ -f "$DEST/config.env" ]]; then
+    FRESH=0   # تنظیمات کاربر حفظ می‌شود؛ فقط کلیدهای تازه اضافه می‌شوند
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([A-Z0-9_]+)= ]] || continue
+        grep -q "^${BASH_REMATCH[1]}=" "$DEST/config.env" || echo "$line" >> "$DEST/config.env"
+    done < "$SRC_DIR/config.env"
+else
+    cp "$SRC_DIR/config.env" "$DEST/config.env"
+fi
+mkdir -p "$DEST/bin"
+install -o root -g root -m 755 "$SRC_DIR/bin/fg-root" "$DEST/bin/fg-root"
 cp    "$SRC_DIR/setup-net.sh"   "$DEST/setup-net.sh"
 cp    "$SRC_DIR/redsocks.conf"  /etc/redsocks.conf
-cp    "$SRC_DIR/psiphon.config" "$DEST/psiphon.config"
+[[ -f "$DEST/psiphon.config" ]] || cp "$SRC_DIR/psiphon.config" "$DEST/psiphon.config"
 cp    "$SRC_DIR/detect-net.sh"   "$DEST/detect-net.sh"
 cp    "$SRC_DIR/power.sh"        "$DEST/power.sh"
 chmod +x "$DEST/setup-net.sh" "$DEST/detect-net.sh" "$DEST/power.sh"
@@ -158,28 +171,22 @@ step "ساخت کاربر fgpanel"
 if ! id -u fgpanel >/dev/null 2>&1; then
     useradd -r -s /usr/sbin/nologin fgpanel
 fi
-# فایل‌های لاگی که daemonهای دیگر (redsocks/dnsmasq) با کاربر خودشان می‌نویسند
-touch "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
-chmod 666 "$DEST/logs/redsocks.log" "$DEST/logs/dnsmasq.log"
-chown -R fgpanel:fgpanel "$DEST/clients" "$DEST/logs" "$DEST/panel/static" "$DEST/lib" "$DEST/backups" "$DEST/ssl"
-# لاگ‌های Xray: سرویس هسته با root می‌نویسد و تست کانفیگ پنل با fgpanel —
-# هر دو باید بتوانند بنویسند (وگرنه «کانفیگ نامعتبر» هنگام فعال‌سازی لینک).
-# بعد از chown -R بالا می‌آید تا مالکیت root:fgpanel را بازنویسی نکند.
-touch "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
-chown root:fgpanel "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
-chmod 664 "$DEST/logs/xray-access.log" "$DEST/logs/xray.log"
+id -u fgxray >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin fgxray
+id -u fgpsiphon >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin fgpsiphon
+# کاربر اسکنر: ترافیک مستقیم WAN بدون عبور از تونل (برای پیدا کردن IP تمیز از ایران)
+id -u fgscan >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin fgscan
 chown root:fgpanel "$DEST/config.env" 2>/dev/null || true
 chmod 640 "$DEST/config.env"
 ok "کاربر ساخته شد"
 
 # ---------- تشخیص خودکار کارت‌های شبکه ----------
 step "تشخیص خودکار کارت‌های شبکه"
-if [[ -x "$DEST/detect-net.sh" ]] || [[ -f "$DEST/detect-net.sh" ]]; then
+if (( FRESH )); then
     chmod +x "$DEST/detect-net.sh"
     bash "$DEST/detect-net.sh" --apply || warn "تشخیص خودکار کامل نشد — دستی تنظیم کنید"
     ok "WAN/LAN/Wi-Fi و LAN_IP در config.env تنظیم شد"
 else
-    warn "detect-net.sh پیدا نشد — WAN_IF/LAN_IF را دستی بگذارید"
+    ok "تنظیمات شبکه‌ی قبلی حفظ شد"
 fi
 
 # ---------- نصب Xray (آخرین نسخه) ----------
@@ -189,7 +196,7 @@ import sys; sys.path.insert(0,'$DEST/lib')
 import xray_manager as xm
 r = xm.install_or_update(force=True)
 print(r.get('msg') or '')
-" 2>&1 | tail -1)
+" 2>&1 | tail -1) || true
 if [[ -x /usr/local/bin/xray ]]; then
     ok "$XRAY_MSG"
 else
@@ -198,9 +205,19 @@ fi
 
 # ---------- کانفیگ اولیه Xray ----------
 if [[ ! -f "$DEST/xray.json" ]]; then
-    cat > "$DEST/xray.json" <<'EOF'
+    # کانفیگ اولیه = حالت بی‌خروجی (بلاک) تا قبل از انتخاب لینک، ترافیک کلاینت‌ها
+    # مستقیم و بدون تونل خارج نشود.
+    "$DEST/venv/bin/python" - <<'PY' || true
+import sys
+sys.path.insert(0, "/opt/filtergate/lib")
+import xray_manager as xm
+xm._write_json(xm.XRAY_CFG, xm.build_inactive_config())
+PY
+    if [[ ! -s "$DEST/xray.json" ]]; then
+        cat > "$DEST/xray.json" <<'EOF'
 {
-  "log": { "loglevel": "warning", "error": "/opt/filtergate/logs/xray.log" },
+  "log": { "loglevel": "warning", "access": "/opt/filtergate/logs/xray-access.log",
+           "error": "/opt/filtergate/logs/xray.log" },
   "inbounds": [
     { "tag": "socks-in", "listen": "127.0.0.1", "port": 1080, "protocol": "socks",
       "settings": { "udp": true, "auth": "noauth" } },
@@ -209,14 +226,24 @@ if [[ ! -f "$DEST/xray.json" ]]; then
       "settings": { "address": "1.1.1.1", "port": 53, "network": "tcp,udp" } }
   ],
   "outbounds": [
-    { "tag": "direct", "protocol": "freedom",
-      "streamSettings": { "sockopt": { "mark": 255 } } }
-  ]
+    { "tag": "proxy", "protocol": "blackhole" },
+    { "tag": "direct", "protocol": "freedom" },
+    { "tag": "block", "protocol": "blackhole" }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      { "type": "field", "inboundTag": ["dns-in"], "outboundTag": "proxy" },
+      { "type": "field", "ip": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10"], "outboundTag": "direct" },
+      { "type": "field", "protocol": ["bittorrent"], "outboundTag": "block" }
+    ]
+  }
 }
 EOF
+    fi
     chown root:fgpanel "$DEST/xray.json"
     chmod 640 "$DEST/xray.json"
-    ok "کانفیگ اولیه xray.json ساخته شد"
+    ok "کانفیگ اولیه xray.json ساخته شد (حالت بی‌خروجی/بلاک)"
 fi
 
 # ---------- geoip.dat / geosite.dat ----------
@@ -231,8 +258,7 @@ import sys; sys.path.insert(0,'$DEST/lib')
 import xray_manager as xm
 r = xm.ensure_geodata(force=True)
 print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or 'geoip/geosite آماده است'))
-" 2>&1 | tail -1)
-    rc=$?
+" 2>&1 | tail -1) && rc=0 || rc=$?
     if [[ $rc -eq 124 ]]; then
         warn "دریافت geoip/geosite زمان‌بر شد (تلاش $attempt از ۳) — دوباره تلاش می‌شود"
         continue
@@ -257,8 +283,8 @@ import sys; sys.path.insert(0,'$DEST/lib')
 import xray_manager as xm
 r = xm.install_psiphon()
 print(('✓ ' if r.get('ok') else '! ') + (r.get('msg') or ''))
-" 2>&1 | tail -1)
-if [[ $? -eq 124 ]]; then
+" 2>&1 | tail -1) && rc=0 || rc=$?
+if [[ $rc -eq 124 ]]; then
     warn "دانلود سایفون زمان‌بر شد — بعداً از پنل نصب کنید"
 elif [[ -x /usr/local/bin/psiphon-tunnel-core ]]; then
     ok "$PSI_MSG"
@@ -269,6 +295,7 @@ fi
 # ---------- sudoers ----------
 step "پیکربندی sudoers محدود"
 cat > /etc/sudoers.d/filtergate <<'EOF'
+# فقط دستورهای دقیق؛ هر کار دیگر از bin/fg-root (با اعتبارسنجی) انجام می‌شود
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-xray
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-xray
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-xray
@@ -276,112 +303,24 @@ fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-xray
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-psiphon
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-psiphon
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
+fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-psiphon
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl start redsocks
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop redsocks
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart redsocks
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart dnsmasq
-fgpanel ALL=(root) NOPASSWD: /opt/filtergate/setup-net.sh
-fgpanel ALL=(root) NOPASSWD: /opt/filtergate/detect-net.sh *
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl start hostapd
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop hostapd
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart hostapd
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active hostapd
-fgpanel ALL=(root) NOPASSWD: /sbin/dhclient *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/dhclient *
-# udhcpc جایگزین dhclient در بعضی سیستم‌ها (net_manager.py)
-fgpanel ALL=(root) NOPASSWD: /sbin/udhcpc *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/udhcpc *
-# dnsmasq --test برای بررسی کانفیگ DHCP
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/dnsmasq --test
-fgpanel ALL=(root) NOPASSWD: /sbin/dnsmasq --test
-# --- VPN (OpenVPN / WireGuard / L2TP / SSTP / OpenConnect) ---
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/openvpn *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/openvpn *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/wg-quick *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/wg-quick *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/wg *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/openconnect *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/openconnect *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/sstpc *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/sstpc *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/ipsec *
-fgpanel ALL=(root) NOPASSWD: /usr/bin/ipsec *
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart xl2tpd
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl start xl2tpd
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop xl2tpd
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart strongswan-starter
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart strongswan
-fgpanel ALL=(root) NOPASSWD: /bin/pkill -f fgovpn-*
-fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f fgovpn-*
-fgpanel ALL=(root) NOPASSWD: /bin/pkill -f sstpc
-fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f sstpc
-fgpanel ALL=(root) NOPASSWD: /bin/pkill -f openconnect
-fgpanel ALL=(root) NOPASSWD: /usr/bin/pkill -f openconnect
-# فایل کانفیگ WireGuard در پوشه خودمان نوشته و با sudo کپی می‌شود
-# (الگوی .../vpn/* /etc/wireguard/* در sudoers معتبر نیست و رد می‌شد)
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-wg.conf /etc/wireguard/filtergate.conf
-fgpanel ALL=(root) NOPASSWD: /bin/mkdir -p /etc/wireguard
-fgpanel ALL=(root) NOPASSWD: /sbin/ip addr *
-fgpanel ALL=(root) NOPASSWD: /sbin/ip route *
-fgpanel ALL=(root) NOPASSWD: /sbin/ip link *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/iw *
-# --- کنترل مصرف کلاینت‌ها (tc / iptables) ---
-fgpanel ALL=(root) NOPASSWD: /sbin/tc *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/tc *
-fgpanel ALL=(root) NOPASSWD: /sbin/iptables *
-fgpanel ALL=(root) NOPASSWD: /usr/sbin/iptables *
-# --- سرویس‌های جدید ---
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-watchdog
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-watchdog
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-watchdog
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart tun2socks
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-backup
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-panel
-# --- بکاپ روزانه ---
-fgpanel ALL=(root) NOPASSWD: /opt/filtergate/venv/bin/python /opt/filtergate/lib/backup.py *
-# --- گواهی HTTPS ---
-fgpanel ALL=(root) NOPASSWD: /usr/bin/openssl *
-# sudoers با '*' در انتهای دستور، فقط وقتی درست است که پیش از آن یک
-# آرگومان کامل آمده باشد؛ /bin/chown fgpanel:fgpanel * خطای نگارشی می‌دهد
-# (visudo: syntax error). اینجا فقط مسیرهای مشخص مجاز می‌شوند.
-fgpanel ALL=(root) NOPASSWD: /bin/chown -R fgpanel\:fgpanel /opt/filtergate/ssl
-fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/ssl/panel.crt /opt/filtergate/ssl/panel.key
-fgpanel ALL=(root) NOPASSWD: /bin/chown fgpanel\:fgpanel /opt/filtergate/panel_auth.json
-fgpanel ALL=(root) NOPASSWD: /bin/chmod 600 /opt/filtergate/ssl/panel.key
-fgpanel ALL=(root) NOPASSWD: /bin/chmod 644 /opt/filtergate/ssl/panel.crt
-# در بعضی توزیع‌ها (Debian/Ubuntu مدرن) chown در /usr/bin است نه /bin
-fgpanel ALL=(root) NOPASSWD: /usr/bin/chown -R fgpanel\:fgpanel /opt/filtergate/ssl
-fgpanel ALL=(root) NOPASSWD: /usr/bin/chown fgpanel\:fgpanel /opt/filtergate/ssl/panel.crt /opt/filtergate/ssl/panel.key
-fgpanel ALL=(root) NOPASSWD: /usr/bin/chown fgpanel\:fgpanel /opt/filtergate/panel_auth.json
-fgpanel ALL=(root) NOPASSWD: /usr/bin/chmod 600 /opt/filtergate/ssl/panel.key
-fgpanel ALL=(root) NOPASSWD: /usr/bin/chmod 644 /opt/filtergate/ssl/panel.crt
-# --- نوشتن فایل‌های سیستمی از پنل (فقط مسیرهای مشخص) ---
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.conf /etc/hostapd/filtergate.conf
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-hostapd.default /etc/default/hostapd
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-ap.conf /etc/dnsmasq.d/filtergate-ap.conf
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-resolv.conf /etc/resolv.conf
-# --- DDNS / مدیریت سرور / شناسایی کارت شبکه ---
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl start filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl stop filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-ddns
 fgpanel ALL=(root) NOPASSWD: /bin/systemctl is-active filtergate-ddns
-# مدیریت سرور: power.sh خودش systemd-run را صدا می‌زند (پنل اجرایش می‌کند)
-fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/bin/fg-root
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/setup-net.sh ""
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/detect-net.sh --apply
+fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh ""
 fgpanel ALL=(root) NOPASSWD: /opt/filtergate/power.sh cancel
-fgpanel ALL=(root) NOPASSWD: /usr/bin/systemd-run --on-active=* /opt/filtergate/power.sh fire
-fgpanel ALL=(root) NOPASSWD: /bin/systemd-run --on-active=* /opt/filtergate/power.sh fire
-fgpanel ALL=(root) NOPASSWD: /bin/cp /opt/filtergate/.tmp-filtergate-lan.conf /etc/dnsmasq.d/filtergate-lan.conf
-# --- به‌روزرسانی بسته‌های سیستم از پنل ---
-# (قبلاً این خطوط نبود و دکمه «آپدیت سیستم» همیشه Permission denied می‌گرفت)
-fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get update
-fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get -y upgrade
-fgpanel ALL=(root) NOPASSWD: /usr/bin/apt-get -y upgrade --with-new-pkgs
-fgpanel ALL=(root) NOPASSWD: /usr/bin/dnf upgrade -y
-fgpanel ALL=(root) NOPASSWD: /usr/bin/yum upgrade -y
-fgpanel ALL=(root) NOPASSWD: /usr/bin/pacman -Syu --noconfirm
-# --- هسته سایفون (نصب/به‌روزرسانی از پنل) ---
-fgpanel ALL=(root) NOPASSWD: /usr/bin/install -m 755 /opt/filtergate/.tmp-psiphon /usr/local/bin/psiphon-tunnel-core
-fgpanel ALL=(root) NOPASSWD: /bin/systemctl restart filtergate-psiphon
 EOF
 chmod 440 /etc/sudoers.d/filtergate
 if ! VIS=$(visudo -c -f /etc/sudoers.d/filtergate 2>&1); then
@@ -401,6 +340,45 @@ for b in chown chmod cp systemctl iptables tc openssl; do
     fi
 done
 
+# ---------- مالکیت و دسترسی ----------
+# کد مال root است. پوشه‌ی اصلی sticky است: fgpanel فایل داده می‌سازد ولی
+# نمی‌تواند فایل/پوشه‌ی متعلق به root را حذف یا جایگزین کند.
+step "تنظیم مالکیت فایل‌ها"
+touch "$DEST/direct_mode.keep" && rm -f "$DEST/direct_mode.keep"
+chown root:fgpanel "$DEST"; chmod 1775 "$DEST"
+chown -R root:root "$DEST/lib" "$DEST/panel" "$DEST/bin"
+chmod -R go-w "$DEST/lib" "$DEST/panel" "$DEST/bin"
+mkdir -p "$DEST"/{vpn,clients,backups,ssl,logs}
+chown -R fgpanel:fgpanel "$DEST/vpn" "$DEST/clients" "$DEST/backups" "$DEST/ssl"
+chmod 700 "$DEST/vpn" "$DEST/backups"
+for f in xray.json psiphon.config network.json wifi.json links.json subscriptions.json \
+         active_outbound.json psiphon_edges.json vpn.json warp_keys.json panel_auth.json \
+         panel_secret bypass.json notify.json client_limits.json fallback_state.json \
+         ddns.json history.db panel_update.json login_fails.json ap_iface; do
+    [[ -f "$DEST/$f" && ! -L "$DEST/$f" ]] && chown fgpanel:fgpanel "$DEST/$f"
+done
+chmod 644 "$DEST/psiphon.config"
+# همه‌ی JSONهای داده (به‌جز موارد بالا) هم مال پنل باشند
+find "$DEST" -maxdepth 1 -type f -name '*.json' -exec chown fgpanel:fgpanel {} +
+# فایل‌های حاوی رمز/توکن/کلید فقط برای کاربر پنل خواندنی باشند
+for f in vpn.json ddns.json warp_keys.json notify.json panel_auth.json panel_secret \
+         links.json subscriptions.json; do
+    [[ -f "$DEST/$f" && ! -L "$DEST/$f" ]] && chmod 600 "$DEST/$f"
+done
+# پوشه‌ی لاگ مال root است (جلوی حمله‌ی symlink)؛ فایل‌ها از قبل ساخته می‌شوند
+chown root:root "$DEST/logs"; chmod 755 "$DEST/logs"
+mklog() {   # نام مالک دسترسی
+    local p="$DEST/logs/$1"
+    [[ -L "$p" ]] && rm -f "$p"
+    touch "$p"; chown "$2" "$p"; chmod "$3" "$p"
+}
+for n in audit ddns events limits net notify vpn; do mklog "$n.log" fgpanel:fgpanel 640; done
+for n in xray xray-access; do mklog "$n.log" fgxray:fgpanel 664; done
+for n in xray-console psiphon power autoupdate; do mklog "$n.log" root:fgpanel 640; done
+mklog redsocks.log redsocks:fgpanel 664
+mklog dnsmasq.log root:fgpanel 664
+ok "مالکیت تنظیم شد"
+
 # ---------- systemd ----------
 step "نصب سرویس‌های systemd"
 cp "$SRC_DIR/xray.service"        /etc/systemd/system/filtergate-xray.service
@@ -416,8 +394,19 @@ cp "$SRC_DIR/ddns.service"        /etc/systemd/system/filtergate-ddns.service
 chmod 755 "$DEST/power.sh" 2>/dev/null || true
 systemctl daemon-reload
 
-# hostapd پیش‌فرض غیرفعال است تا در حالت کلاینت تداخل نکند
+# hostapd پیش‌فرض غیرفعال است تا در حالت کلاینت تداخل نکند؛
+# اما unit آن باید unmask و ConditionFileNotEmpty آن خالی شود تا اکسس‌پوینت کار کند.
 systemctl disable hostapd >/dev/null 2>&1 || true
+systemctl unmask hostapd >/dev/null 2>&1 || true
+mkdir -p /etc/systemd/system/hostapd.service.d
+cat > /etc/systemd/system/hostapd.service.d/filtergate.conf <<'UNIT'
+[Unit]
+ConditionFileNotEmpty=
+
+[Service]
+EnvironmentFile=-/etc/default/hostapd
+UNIT
+systemctl daemon-reload
 
 systemctl enable redsocks
 systemctl enable filtergate-xray
@@ -457,7 +446,9 @@ systemctl enable filtergate-boot.service >/dev/null 2>&1 || true
 systemctl enable filtergate-watchdog >/dev/null 2>&1 || warn "enable filtergate-watchdog ناموفق"
 systemctl enable filtergate-ddns     >/dev/null 2>&1 || true
 systemctl start  filtergate-ddns     >/dev/null 2>&1 || true
-systemctl start  filtergate-panel    >/dev/null 2>&1 || warn "شروع پنل ناموفق — journalctl -u filtergate-panel"
+systemctl restart filtergate-watchdog >/dev/null 2>&1 || true
+systemctl restart filtergate-xray >/dev/null 2>&1 || true
+systemctl restart filtergate-panel  >/dev/null 2>&1 || warn "شروع پنل ناموفق — journalctl -u filtergate-panel"
 systemctl start  filtergate-watchdog >/dev/null 2>&1 || true
 systemctl restart dnsmasq            >/dev/null 2>&1 || true
 systemctl restart redsocks           >/dev/null 2>&1 || true
