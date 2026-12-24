@@ -12,7 +12,7 @@
 set -euo pipefail
 
 REQ=/opt/filtergate/power_request.json
-ACT=/opt/filtergate/power_action
+ACT=/run/filtergate-power-action
 LOG=/opt/filtergate/logs/power.log
 UNIT=filtergate-power
 mkdir -p /opt/filtergate/logs
@@ -21,6 +21,10 @@ log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 cancel_pending() {
     systemctl stop "$UNIT" >/dev/null 2>&1 || true
     rm -f "$ACT" 2>/dev/null || true
+    # مسیر جایگزین (shutdown -r/-h +1) هم لغو شود
+    if command -v shutdown >/dev/null 2>&1; then
+        shutdown -c >/dev/null 2>&1 || true
+    fi
     log "زمان‌بندی لغو شد"
 }
 
