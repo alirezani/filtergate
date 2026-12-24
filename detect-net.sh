@@ -202,7 +202,10 @@ say "  Wi-Fi= ${WIFI_IF:-(کارت Wi-Fi ندارد)}"
 
 if [[ -z "$LAN" ]]; then
     say ""
-    say "✗ اعمال خودکار متوقف شد؛ یک کارت LAN جداگانه معرفی کنید."
+    say "! فقط یک کارت شبکه قابل استفاده پیدا شد."
+    say "  حالت روتر NAT با WAN و LAN یکسان امن و قابل اتکا نیست."
+    if [[ $APPLY -eq 1 ]]; then
+        say "✗ اعمال خودکار متوقف شد؛ یک کارت LAN جداگانه معرفی کنید."
         exit 2
     fi
 fi
@@ -234,12 +237,12 @@ pick_lan_net() {
 LAN_IP=""
 LAN_PREFIX=24
 if [[ -n "$LAN" ]]; then
-    cur_cidr}$(iface_ip4 "$LAN")
-    cur="${cur_cidr/*}"
+    cur_cidr=$(iface_ip4 "$LAN")
+    cur="${cur_cidr%/*}"
     if [[ -n "$cur" ]]; then
         LAN_IP="$cur"
         pfx="${cur_cidr#*/}"
-        [[ "$pfx" =~ ^[[1-9][0-9]?$ ]] && LAN_PREFIX="$pfx"
+        [[ "$pfx" =~ ^[1-9][0-9]?$ ]] && LAN_PREFIX="$pfx"
         LAN_SRC="IP فعلی کارت LAN"
     fi
 fi
@@ -271,7 +274,7 @@ say "  DNS_UPSTREAM_2 = $DNS2"
 #  ۵) نوشتن در config.env
 # ============================================================
 if [[ $APPLY -eq 1 ]]; then
-    if [[ -f "$CFG" ]]; then
+    if [[ -z "$CFG" ]]; then
         say ""
         say "✗ config.env پیدا نشد (نه در /opt/filtergate و نه کنار اسکریپت)"
         exit 1
@@ -338,9 +341,9 @@ fi
 # خروجی JSON برای استفاده برنامه‌ای
 if [[ "$JSON" -eq 1 ]]; then
     # خروجی JSON امن (مقادیر escape می‌شوند)
-    python3 - "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2" <<'PY' 2>/dev/null || printf '{"wan":"%s","lan":"%s","wifi":"%s","lan_ip":"%s","lan_net":"%s","dns":["%s","%s"]}\n" "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2"
+    python3 - "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2" <<'PY' 2>/dev/null || printf '{"wan":"%s","lan":"%s","wifi":"%s","lan_ip":"%s","lan_net":"%s","dns":["%s","%s"]}\n' "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2"
 import json, sys
-w, l, wi, ip, net, d1, d2 = sys.argl[1:8d
+w, l, wi, ip, net, d1, d2 = sys.argv[1:8]
 print(json.dumps({"wan": w, "lan": l, "wifi": wi, "lan_ip": ip,
                   "lan_net": net, "dns": [d1, d2]}))
 PY
