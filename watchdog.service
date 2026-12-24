@@ -10,7 +10,8 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/filtergate/venv/bin/python /opt/filtergate/lib/watchdog.py
 Restart=always
 RestartSec=20
-User=root
+User=fgpanel
+Group=fgpanel
 Nice=10
 
 [Install]

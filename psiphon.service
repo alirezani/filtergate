@@ -1,10 +1,13 @@
-[Unit]
 Description=FilterGate Psiphon (خروجی جایگزین)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
+User=fgpsiphon
+SupplementaryGroups=fgpanel
+StateDirectory=filtergate-psiphon
+WorkingDirectory=/var/lib/filtergate-psiphon
 ExecStart=/usr/local/bin/psiphon-tunnel-core -config /opt/filtergate/psiphon.config
 Restart=always
 RestartSec=10

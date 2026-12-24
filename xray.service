@@ -1,14 +1,17 @@
 [Unit]
+ConditionPathExists=!/opt/filtergate/direct_mode
 Description=FilterGate Xray Core
 After=network-online.target redsocks.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStartPre=-/opt/filtergate/setup-net.sh
+User=fgxray
+SupplementaryGroups=fgpanel
+ExecStartPre=+-/opt/filtergate/setup-net.sh
 Environment=XRAY_LOCATION_ASSET=/opt/filtergate
 ExecStart=/usr/local/bin/xray run -c /opt/filtergate/xray.json
-ExecStopPost=-/bin/sh -c 'iptables -t nat -F FG_OUTPUT 2>/dev/null; iptables -t mangle -F FG_PREROUTING 2>/dev/null'
+ExecStopPost=+-/bin/sh -c 'iptables -t nat -F FG_OUTPUT 2>/dev/null; iptables -t mangle -F FG_PREROUTING 2>/dev/null'
 Restart=always
 LimitNOFILE=65535
 RestartSec=5

@@ -4,6 +4,5 @@ Documentation=https://github.com/XTLS/Xray-core
 
 [Service]
 Type=oneshot
+# خود autoupdate.py لاگ را در logs/autoupdate.log می‌نویسد؛ اینجا دوباره ننویس
 ExecStart=/opt/filtergate/venv/bin/python /opt/filtergate/lib/autoupdate.py
-StandardOutput=append:/opt/filtergate/logs/autoupdate.log
-StandardError=append:/opt/filtergate/logs/autoupdate.log

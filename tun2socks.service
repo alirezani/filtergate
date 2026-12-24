@@ -1,4 +1,5 @@
 [Unit]
+ConditionPathExists=!/opt/filtergate/direct_mode
 Description=FilterGate UDP relay (tun2socks → Xray SOCKS5)
 After=network.target filtergate-xray.service
 Wants=filtergate-xray.service
@@ -10,8 +11,9 @@ Type=simple
 ExecStartPre=-/sbin/ip tuntap add mode tun dev tun0
 ExecStartPre=-/sbin/ip addr replace 198.18.0.1/15 dev tun0
 ExecStartPre=-/sbin/ip link set dev tun0 up
-ExecStart=/usr/local/bin/tun2socks -device tun0 -proxy socks5://127.0.0.1:1080 -loglevel warn
-Restart=always
+# اگر UDP_RELAY در config.env خاموش باشد، سرویس کاری نمی‌کند و خارج می‌شود
+ExecStart=/bin/sh -c 'if grep -qs "^UDP_RELAY=1" /opt/filtergate/config.env; then exec /usr/local/bin/tun2socks -device tun0 -proxy socks5://127.0.0.1:1080 -loglevel warn; fi'
+Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
