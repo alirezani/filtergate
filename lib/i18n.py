@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """
 FilterGate — ترجمه‌ها (فارسی / English)
-کلیدها در قالب مسطح: "nav.dashboard": "داشبورد" / "Dashboard"
 """
 from __future__ import annotations
 
 FA = {
     "lang.name": "فارسی",
     "lang.other": "English",
-
     "nav.overview": "نمای کلی",
     "nav.dashboard": "داشبورد",
     "nav.network": "شبکه",
@@ -36,7 +34,6 @@ FA = {
     "nav.ddns": "DDNS",
     "nav.cfscan": "اسکن IP کلودفلر",
     "nav.history": "تاریخچه",
-
     "btn.save": "ذخیره",
     "btn.cancel": "انصراف",
     "btn.delete": "حذف",
@@ -50,13 +47,11 @@ FA = {
     "btn.ping": "پینگ",
     "btn.enable": "فعال",
     "btn.disable": "غیرفعال",
-
     "login.title": "ورود به پنل",
     "login.user": "نام کاربری",
     "login.pass": "رمز عبور",
     "login.submit": "ورود",
     "login.error": "نام کاربری یا رمز اشتباه است",
-
     "dash.core": "هسته Xray",
     "dash.active": "خروجی فعال",
     "dash.alive": "خروجی‌های سالم",
@@ -75,7 +70,6 @@ FA = {
     "dash.start": "روشن",
     "dash.restart": "ری‌استارت",
     "dash.stop": "خاموش",
-
     "limits.title": "کنترل مصرف کلاینت‌ها",
     "limits.ip": "آدرس IP",
     "limits.name": "نام",
@@ -88,22 +82,18 @@ FA = {
     "limits.free": "آزاد",
     "limits.addClient": "افزودن کلاینت",
     "limits.empty": "هیچ کلاینتی محدود نشده",
-
     "routing.title": "مسیریابی هوشمند",
     "routing.smart": "سایت‌های ایرانی مستقیم بروند",
     "routing.whitelist": "لیست سفید (هر خط یک دامنه یا IP)",
     "routing.rules": "قواعد فعلی",
-
     "backup.title": "بکاپ و بازگردانی",
     "backup.create": "ساخت بکاپ",
     "backup.empty": "هنوز بکاپی ساخته نشده",
     "backup.auto": "بکاپ خودکار روزانه فعال است",
-
     "security.title": "امنیت پنل",
     "security.cert": "گواهی HTTPS",
     "security.audit": "لاگ ممیزی",
     "security.genCert": "ساخت گواهی",
-
     "notify.title": "اعلان‌ها",
     "notify.token": "توکن ربات تلگرام",
     "notify.chat": "Chat ID",
@@ -113,18 +103,15 @@ FA = {
     "notify.wanDown": "قطع WAN",
     "notify.quota": "اتمام سهمیه",
     "notify.test": "ارسال پیام تست",
-
     "update.title": "به‌روزرسانی پنل",
     "update.current": "نسخه فعلی",
     "update.check": "بررسی نسخه جدید",
     "update.apply": "نصب نسخه جدید",
-
     "history.title": "تاریخچه ترافیک",
     "history.today": "امروز",
     "history.week": "۷ روز",
     "history.month": "۳۰ روز",
     "history.events": "رویدادها",
-
     "common.on": "فعال",
     "common.off": "خاموش",
     "common.yes": "بله",
@@ -137,7 +124,6 @@ FA = {
     "common.light": "روشن",
     "common.dark": "تاریک",
     "common.logout": "خروج",
-    # ---- DHCP Server ----
     "dhcp.title": "DHCP Server",
     "dhcp.desc": "سرور DHCP داخلی؛ کلاینت‌های LAN و وای‌فای خودکار IP می‌گیرند.",
     "dhcp.enabled": "فعال باشد",
@@ -151,24 +137,19 @@ FA = {
     "dhcp.leases": "اجاره‌های فعال",
     "dhcp.state": "وضعیت",
     "dhcp.apply": "ذخیره و اعمال DHCP",
-    # ---- DDNS ----
     "ddns.title": "DDNS — آدرس دائم",
     "ddns.desc": "آدرس دامنه را با IP عمومی متغیر به‌روز نگه می‌دارد.",
-    # ---- Cloudflare scan ----
     "cf.title": "اسکن IP کلودفلر",
     "cf.desc": "IPهای تمیز کلودفلر را پیدا می‌کند: پینگ، TLS، سرعت دانلود و Colo.",
-    # ---- dashboard ----
     "dash.lastvpn": "آخرین خروجی VPN",
     "dash.lastv2ray": "آخرین خروجی V2Ray",
     "dash.power": "مدیریت سرور",
     "dash.reboot": "ری‌استارت سرور",
     "dash.shutdown": "خاموش کردن سرور",}
 
-
 EN = {
     "lang.name": "English",
     "lang.other": "فارسی",
-
     "nav.overview": "Overview",
     "nav.dashboard": "Dashboard",
     "nav.network": "Network",
@@ -196,7 +177,6 @@ EN = {
     "nav.history": "History",
     "nav.ddns": "DDNS",
     "nav.cfscan": "Cloudflare scan",
-
     "btn.save": "Save",
     "btn.cancel": "Cancel",
     "btn.delete": "Delete",
@@ -210,13 +190,11 @@ EN = {
     "btn.ping": "Ping",
     "btn.enable": "Enable",
     "btn.disable": "Disable",
-
     "login.title": "Sign in to the panel",
     "login.user": "Username",
     "login.pass": "Password",
     "login.submit": "Sign in",
     "login.error": "Wrong username or password",
-
     "dash.core": "Xray core",
     "dash.active": "Active outbound",
     "dash.alive": "Healthy outbounds",
@@ -235,7 +213,6 @@ EN = {
     "dash.start": "Start",
     "dash.restart": "Restart",
     "dash.stop": "Stop",
-
     "limits.title": "Client usage control",
     "limits.ip": "IP address",
     "limits.name": "Name",
@@ -248,22 +225,18 @@ EN = {
     "limits.free": "Allowed",
     "limits.addClient": "Add client",
     "limits.empty": "No client limits set",
-
     "routing.title": "Smart routing",
     "routing.smart": "Send Iranian sites directly",
     "routing.whitelist": "Whitelist (one domain or IP per line)",
     "routing.rules": "Current rules",
-
     "backup.title": "Backup & restore",
     "backup.create": "Create backup",
     "backup.empty": "No backups yet",
     "backup.auto": "Daily automatic backup is on",
-
     "security.title": "Panel security",
     "security.cert": "HTTPS certificate",
     "security.audit": "Audit log",
     "security.genCert": "Generate certificate",
-
     "notify.title": "Notifications",
     "notify.token": "Telegram bot token",
     "notify.chat": "Chat ID",
@@ -273,18 +246,15 @@ EN = {
     "notify.wanDown": "WAN down",
     "notify.quota": "Quota reached",
     "notify.test": "Send test message",
-
     "update.title": "Panel update",
     "update.current": "Current version",
     "update.check": "Check for updates",
     "update.apply": "Install new version",
-
     "history.title": "Traffic history",
     "history.today": "Today",
     "history.week": "7 days",
     "history.month": "30 days",
     "history.events": "Events",
-
     "common.on": "On",
     "common.off": "Off",
     "common.yes": "Yes",
@@ -297,7 +267,6 @@ EN = {
     "common.light": "Light",
     "common.dark": "Dark",
     "common.logout": "Sign out",
-    # ---- DHCP Server ----
     "dhcp.title": "DHCP Server",
     "dhcp.desc": "Built-in DHCP server; LAN and Wi-Fi clients get an IP automatically.",
     "dhcp.enabled": "Enabled",
