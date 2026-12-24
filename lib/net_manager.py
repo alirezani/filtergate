@@ -86,6 +86,7 @@ def _carrier(name):
     """آیا کابل وصل است؟ (carrier=1)"""
     return _read(f"/sys/class/net/{name}/carrier", "") == "1"
 
+
 def _driver(name):
     """درایور کارت (برای تشخیص کارت جدید/تغییر سخت‌افزار)"""
     try:
@@ -93,6 +94,7 @@ def _driver(name):
         return os.path.basename(link) if link and link != "/" else ""
     except Exception:
         return ""
+
 
 def _extras(name):
     """اطلاعات تکمیلی کارت: MTU، درایور، کابل، سرعت، duplex، آمار خطا"""
@@ -112,6 +114,7 @@ def _extras(name):
        os.path.isdir(f"/sys/class/net/{name}/phy80211"):
         out["wireless"] = True
     return out
+
 
 def interface_changes():
     """مقایسه کارت‌های فعلی با آخرین وضعیت ذخیره‌شده.
@@ -137,6 +140,7 @@ def interface_changes():
     return {"added": added, "removed": removed, "changed": changed,
             "checked": prev.get("checked", 0), "now": len(cur_map)}
 
+
 def save_interface_state():
     cur = list_interfaces()
     data = {"interfaces": {i["name"]: {"mac": i.get("mac", ""), "type": i.get("type", ""),
@@ -145,6 +149,7 @@ def save_interface_state():
             "checked": int(time.time())}
     write_json(NETIF_STATE, data)
     return data
+
 
 def detect_and_assign(write_cfg=True):
     """کارت‌های شبکه را خودکار تشخیص می‌دهد و WAN/LAN/Wi-Fi را در config.env می‌نویسد.
@@ -158,6 +163,7 @@ def detect_and_assign(write_cfg=True):
                    else ((r.stderr or r.stdout or "خطا")[-300:]),
             "changes": changes,
             "output": ((r.stdout or "") + (r.stderr or ""))[-800:]}
+
 
 def list_interfaces():
     """
@@ -677,12 +683,14 @@ def _lease_ok(v):
         return v
     return "12h"
 
+
 def _ip_in_subnet(ip, lan_ip, prefix):
     try:
         net = ipaddress.ip_network(f"{lan_ip}/{prefix}", strict=False)
         return ipaddress.ip_address(ip) in net
     except Exception:
         return False
+
 
 def _mask_to_prefix(netmask, default=24):
     """«255.255.255.0» یا «24» → 24"""
@@ -695,6 +703,7 @@ def _mask_to_prefix(netmask, default=24):
         return int(v)
     except Exception:
         return default
+
 
 def dhcp_status():
     """وضعیت DHCP سرور برای LAN و Wi-Fi"""
@@ -746,6 +755,7 @@ def dhcp_status():
         "lease_count": len(leases),
     }
 
+
 def _dhcp_conf_lines(block, lan_ip, domain):
     """خطوط dhcp-range/dhcp-option برای یک بخش"""
     if not block.get("enabled"):
@@ -770,6 +780,7 @@ def _dhcp_conf_lines(block, lan_ip, domain):
             out.append(f"dhcp-host={mac},{ip}")
     out.append("dhcp-authoritative")
     return out
+
 
 def apply_dhcp(target="both"):
     """نوشتن کانفیگ dnsmasq برای DHCP سرور LAN/Wi-Fi و ری‌استارت آن"""
@@ -829,6 +840,7 @@ def apply_dhcp(target="both"):
     return {"ok": True, "msg": "DHCP سرور اعمال شد",
             "test": test_out[-300:], "status": dhcp_status()}
 
+
 def save_dhcp(target, data):
     """ذخیره تنظیمات DHCP (از پنل) و اعمال"""
     if target not in ("lan", "wifi", "both"):
@@ -884,6 +896,7 @@ def save_dhcp(target, data):
     save_network(cfg)
     return apply_dhcp(target)
 
+
 def _write_root_file(path, content, tmp_name=""):
     """نوشتن فایل سیستمی که پنل (کاربر fgpanel) اجازه‌ی نوشتنش را ندارد.
     روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers).
@@ -903,6 +916,7 @@ def _write_root_file(path, content, tmp_name=""):
         return False, (r.stderr or "").strip()[:200] or "نوشتن ناموفق"
     return True, ""
 
+
 def _ensure_lan_ip(iface):
     """کارت اکسس‌پوینت IP درگاه خودش را در ساب‌نت جدا (AP_IP/AP_NET) می‌گیرد.
     اگر نسخه‌ی قدیمی IP کارت LAN را روی آن گذاشته باشد، حذف می‌شود."""
@@ -919,6 +933,7 @@ def _ensure_lan_ip(iface):
         run(["ip", "link", "set", iface, "up"], sudo=True)
     except Exception:
         pass
+
 
 def apply_ap():
     """نوشتن hostapd.conf و ری‌استارت سرویس اکسس‌پوینت"""
