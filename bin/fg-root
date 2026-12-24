@@ -1,1 +1,623 @@
-PLACEHOLDER_NEEDS_CONTENT
+#!/usr/bin/python3 -I
+# -*- coding: utf-8 -*-
+"""
+FilterGate — تنها دروازه‌ی root برای پنل (کاربر fgpanel).
+هر ورودی اینجا «نام dependable» است و قبل از اجرا با لیست سفید بررسی می‌شود.
+این فایل باید مالک root و غیرقابل‌نوشتن برای دیگران باشد.
+"""
+import grp, json, os, pty, pwd, re, shutil, subprocess, sys, tempfile, threading, time
+
+BASE = "/opt/filtergate"
+VPNDIR = f"{BASE}/vpn"
+RUNDIR = "/run/filtergate"
+FLAG = f"{BASE}/direct_mode"
+ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
+
+
+class Denied(Exception):
+    pass
+
+
+def need(cond, why):
+    if not cond:
+        raise Denied(why)
+
+
+def run(cmd, **kw):
+    kw.setdefault("env", ENV)
+    return subprocess.run(cmd, **kw).returncode
+
+
+def quiet(cmd):
+    return subprocess.run(cmd, env=ENV, capture_output=True, timeout=60).returncode
+
+
+def read_user_file(path, limit=200_000):
+    """خواندن فایلی که fgpanel نوشته، بدون دنبال‌کردن symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        return f.read(limit).decode("utf-8", "replace")
+
+
+def write_root(path, content, mode=0o644):
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".fg-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def cfg(key, default=""):
+    try:
+        for line in open(f"{BASE}/config.env", encoding="utf-8"):
+            if line.strip().startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return default
+
+
+# ---------------------------------------------------------------- شبکه
+TOKEN = re.compile(r"^[A-Za-z0-9_.:/]+$")
+IFNAME = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
+CHAIN = re.compile(r"^(FORWARD|FG_LIMITS|FGACCT_[0-9_]+)$")
+
+
+def check_net(prog, a):
+    if prog == "iptables":
+        t = a[:]
+        if t[:1] == ["-t"]:
+            need(t[1] in ("mangle", "filter"), "table")
+            t = t[2:]
+        need(len(t) >= 2 and t[0] in ("-L", "-Z", "-N", "-C", "-I", "-D", "-F", "-X", "-A"), "iptables op")
+        need(CHAIN.match(t[1]), "chain")
+        rest = t[2:]
+        if t[0] == "-L":
+            need(all(x in ("-v", "-n", "-x") for x in rest), "list flags")
+            return
+        if t[0] == "-I" and rest and rest[0].isdigit():
+            rest = rest[1:]
+        need(len(rest) % 2 == 0, "iptables args")
+        for flag, val in zip(rest[::2], rest[1::2]):
+            if flag in ("-s", "-d"):
+                need(re.match(r"^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$", val), "address")
+            elif flag == "-j":
+                need(val in ("DROP", "RETURN") or (val.startswith(("FGACCT_", "FG_LIMITS")) and CHAIN.match(val)), "target")
+            else:
+                raise Denied("iptables flag")
+    elif prog == "tc":
+        need(a and a[0] in ("qdisc", "class", "filter"), "tc object")
+        banned = {"exec", "bpf", "ebpf", "object", "obj", "object-file", "object-pinned"}
+        need(all(re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.:/]*$", x) and x not in banned and ".." not in x
+                 for x in a), "tc args")
+    elif prog == "ip":
+        need(len(a) >= 3 and a[0] in ("addr", "route", "link")
+             and a[1] in ("flush", "replace", "set", "add", "del"), "ip command")
+        need(all(TOKEN.match(x) for x in a) and "netns" not in a, "ip args")
+    elif prog == "iw":
+        need((len(a) == 2 and IFNAME.match(a[0]) and a[1] == "scan") or
+             (len(a) == 4 and a[0] == "dev" and IFNAME.match(a[1]) and a[2:] == ["station", "dump"]),
+             "iw args")
+    elif prog == "dhclient":
+        need(a and IFNAME.match(a[-1]) and not a[-1].startswith("-") and a[:-1] in ([], ["-r"]), "dhclient args")
+    elif prog == "udhcpc":
+        need(len(a) == 4 and a[0] == "-i" and IFNAME.match(a[1]) and a[2:] == ["-n", "-q"], "udhcpc args")
+    else:
+        raise Denied("program")
+
+
+def cmd_net(args):
+    need(args, "args")
+    check_net(args[0], args[1:])
+    exe = shutil.which(args[0], path=ENV["PATH"])
+    need(exe, "program not installed")
+    return run([exe] + args[1:], timeout=60)
+
+
+# ------------------------------------------------- فایل‌های سیستمی
+HOSTAPD_KEYS = {"interface", "driver", "ssid", "hw_mode", "channel", "country_code", "ieee80211d",
+                "wmm_enabled", "max_num_sta", "auth_algs", "ignore_broadcast_ssid", "ieee80211n",
+                "ieee80211ac", "ht_capab", "ap_isolate", "wpa", "wpa_key_mgmt", "rsn_pairwise",
+                "wpa_passphrase", "bridge"}
+DNSMASQ_KEYS = {"interface", "listen-address", "bind-dynamic", "no-resolv", "no-hosts", "server",
+                "cache-size", "log-queries", "log-facility", "dhcp-range", "dhcp-option",
+                "dhcp-authoritative", "dhcp-host", "domain", "local", "expand-hosts"}
+TARGETS = {
+    "hostapd": "/etc/hostapd/filtergate.conf",
+    "hostapd-default": "/etc/default/hostapd",
+    "dnsmasq-main": "/etc/dnsmasq.d/filtergate.conf",
+    "dnsmasq-lan": "/etc/dnsmasq.d/filtergate-lan.conf",
+    "dnsmasq-ap": "/etc/dnsmasq.d/filtergate-ap.conf",
+    "resolv": "/etc/resolv.conf",
+}
+
+
+def check_content(name, text):
+    need(len(text) < 100_000 and "\0" not in text and "\r" not in text, "content")
+    if name == "hostapd-default":
+        need(text == 'DAEMON_CONF="/etc/hostapd/filtergate.conf"\n', "fixed content only")
+        return
+    for line in text.split("\n"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if name == "resolv":
+            need(re.match(r"^nameserver [0-9a-fA-F.:]+$", line), "resolv line")
+            continue
+        key = line.split("=", 1)[0].strip()
+        need(key in (HOSTAPD_KEYS if name == "hostapd" else DNSMASQ_KEYS), "key not allowed: " + key[:30])
+        if key == "log-facility":
+            need(line == f"log-facility={BASE}/logs/dnsmasq.log", "log path")
+
+
+def cmd_write(args):
+    need(len(args) == 1 and args[0] in TARGETS, "target")
+    text = sys.stdin.read(100_001)
+    check_content(args[0], text)
+    path = TARGETS[args[0]]
+    if args[0] == "resolv" and os.path.islink(path):
+        os.unlink(path)
+    write_root(path, text, 0o600 if args[0] == "hostapd" else 0o644)
+    return 0
+
+
+# ---------------------------------------------------------------- VPN
+OVPN_OK = set("""client dev dev-type proto remote remote-random resolv-retry nobind persist-key
+persist-tun cipher data-ciphers data-ciphers-fallback ncp-ciphers auth verb mute key-direction
+remote-cert-tls ns-cert-type comp-lzo compress auth-nocache auth-user-pass tun-mtu fragment mssfix
+reneg-sec keepalive ping ping-restart ping-exit connect-retry connect-timeout server-poll-timeout
+float pull redirect-gateway route route-delay route-metric dhcp-option tls-client tls-version-min
+tls-cipher verify-x509-name sndbuf rcvbuf explicit-exit-notify""".split())
+OVPN_BLOCKS = {"ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2"}
+WG_OK = {"privatekey", "address", "dns", "mtu", "listenport", "publickey", "presharedkey",
+         "allowedips", "endpoint", "persistentkeepalive", "table", "fwmark"}
+
+
+def clean_ovpn(text):
+    out, block = [], None
+    for raw in text.replace("\r", "").split("\n"):
+        line = raw.strip()
+        if block:
+            out.append(line)
+            if line == f"</{block}>":
+                block = None
+            continue
+        if not line or line[0] in "#;":
+            continue
+        m = re.match(r"^<([a-z0-9-]+)>$", line)
+        if m:
+            need(m.group(1) in OVPN_BLOCKS, "ovpn block " + m.group(1)[:20])
+            block = m.group(1)
+            out.append(line)
+            continue
+        parts = line.split()
+        key = parts[0].lstrip("-")
+        need(key in OVPN_OK, "دستور غیرمجاز در ovpn: " + key[:30])
+        if key == "auth-user-pass":
+            continue            # مسیر فایل رمز را فقط خود ما تعیین می‌کنیم
+        if key == "dev":
+            need(len(parts) == 2 and re.match(r"^(tun|tap)\d*$", parts[1]), "dev")
+        if key in ("tls-auth", "tls-crypt", "ca", "cert", "key"):
+            raise Denied("فقط به‌صورت بلوک درون‌خطی: " + key)
+        out.append(line)
+    need(block is None, "unterminated block")
+    return "\n".join(out) + "\n"
+
+
+def clean_wg(text):
+    out = []
+    for raw in text.replace("\r", "").split("\n"):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.lower() in ("[interface]", "[peer]"):
+            out.append(line)
+            continue
+        need("=" in line, "wg line")
+        key = line.split("=", 1)[0].strip().lower()
+        need(key in WG_OK, "دستور غیرمجاز در WireGuard: " + key[:30])
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def profiles():
+    try:
+        return json.loads(read_user_file(f"{BASE}/vpn.json", 2_000_000))
+    except (OSError, ValueError):
+        return []
+
+
+def plain(v, what):
+    v = str(v or "")
+    need(v and not v.startswith("-") and "\n" not in v and "\0" not in v, what)
+    return v
+
+
+def host(v):
+    v = str(v or "")
+    need(re.match(r"^(https://)?[A-Za-z0-9][A-Za-z0-9.-]*(:\d{1,5})?(/[A-Za-z0-9._/-]*)?$", v), "server")
+    return v
+
+
+def cmd_vpn_up(args):
+    need(len(args) == 1 and args[0].isdigit(), "profile id")
+    pid = args[0]
+    p = next((x for x in profiles() if x.get("id") == pid), None)
+    need(p, "profile not found")
+    need(not os.path.exists(FLAG), "حالت اینترنت مستقیم روشن است")
+    os.makedirs(RUNDIR, mode=0o755, exist_ok=True)
+    kind = p.get("type")
+    if kind in ("openvpn", "vpngate"):
+        conf = f"{RUNDIR}/openvpn-{pid}.conf"
+        write_root(conf, clean_ovpn(read_user_file(f"{VPNDIR}/openvpn-{pid}.ovpn")), 0o600)
+        log = f"{BASE}/logs/openvpn-{pid}.log"
+        write_root(log, "", 0o644)
+        cmd = ["openvpn", "--config", conf, "--daemon", f"fgovpn-{pid}", "--log-append", log,
+               "--script-security", "1", "--connect-retry-max", "3", "--dev", "tun", "--dev-type", "tun"]
+        if os.path.exists(f"{VPNDIR}/openvpn-{pid}.auth"):
+            auth = f"{RUNDIR}/openvpn-{pid}.auth"
+            write_root(auth, read_user_file(f"{VPNDIR}/openvpn-{pid}.auth", 2000), 0o600)
+            cmd += ["--auth-user-pass", auth]
+        return run(cmd, timeout=45)
+    if kind == "wireguard":
+        src = str(p.get("file", ""))
+        need(re.match(re.escape(VPNDIR) + r"/wg[0-9]+\.conf$", src), "wg path")
+        write_root("/etc/wireguard/filtergate.conf", clean_wg(read_user_file(src)), 0o600)
+        return run(["wg-quick", "up", "filtergate"], timeout=60)
+    if kind == "l2tp":
+        server = str(p.get("server") or "").strip()
+        need(re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]*$", server), "server")
+        user = plain(p.get("username"), "user")
+        pw = plain(p.get("password"), "password")
+        psk = str(p.get("psk") or "")
+        need("\n" not in psk and "\0" not in psk and '"' not in psk, "psk")
+        # strongswan: کانفیگ و رمز PSK در پوشه اختصاصی FilterGate
+        conf = ("conn filtergate-l2tp\n"
+                "    keyexchange=ikev1\n"
+                "    authby=secret\n"
+                "    type=transport\n"
+                "    left=%defaultroute\n"
+                "    leftprotoport=17/1701\n"
+                f"    right={server}\n"
+                "    rightprotoport=17/1701\n"
+                "    ike=aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024!\n"
+                "    esp=aes256-sha1,aes128-sha1,3des-sha1!\n"
+                "    auto=add\n")
+        write_root("/etc/ipsec.d/filtergate-l2tp.conf", conf, 0o600)
+        write_root("/etc/ipsec.d/filtergate-l2tp.secrets",
+                   f'%any {server} : PSK "{psk}"\n', 0o600)
+        for main, inc in (("/etc/ipsec.conf", "include /etc/ipsec.d/filtergate-l2tp.conf\n"),
+                          ("/etc/ipsec.secrets", "include /etc/ipsec.d/filtergate-l2tp.secrets\n")):
+            try:
+                cur = open(main, encoding="utf-8").read()
+            except OSError:
+                cur = ""
+            if inc.strip() not in cur:
+                write_root(main, cur + ("" if cur.endswith("\n") or not cur else "\n") + inc, 0o600)
+        # xl2tpd: بلوک قبلی FilterGate حذف و بلوک جدید اضافه شود
+        os.makedirs("/etc/xl2tpd", exist_ok=True)
+        os.makedirs("/etc/ppp", exist_ok=True)
+        xl = "/etc/xl2tpd/xl2tpd.conf"
+        try:
+            old = open(xl, encoding="utf-8").read()
+        except OSError:
+            old = ""
+        kept, skip = [], False
+        for line in old.splitlines():
+            if line.strip() == "[lac filtergate]":
+                skip = True
+                continue
+            if skip and line.strip().startswith("["):
+                skip = False
+            if not skip:
+                kept.append(line)
+        block = ("[lac filtergate]\n"
+                 f"lns = {server}\n"
+                 "ppp debug = no\n"
+                 "pppoptfile = /etc/ppp/options.filtergate-l2tp\n"
+                 "length bit = yes\n")
+        write_root(xl, "\n".join(kept).rstrip() + "\n\n" + block, 0o600)
+        esc = pw.replace("\\", "\\\\").replace('"', '\\"')
+        ppp = ("ipcp-accept-local\nipcp-accept-remote\nrequire-mschap-v2\nrefuse-eap\nnoccp\nnoauth\n"
+               "mtu 1400\nmru 1400\ndefaultroute\nreplacedefaultroute\nusepeerdns\nnoipdefault\n"
+               f'user "{user}"\npassword "{esc}"\nname "{user}"\n')
+        write_root("/etc/ppp/options.filtergate-l2tp", ppp, 0o600)
+        log = f"{BASE}/logs/l2tp-{pid}.log"
+        write_root(log, "", 0o600)
+        need(shutil.which("ipsec", path=ENV["PATH"]), "strongswan/ipsec نصب نیست")
+        run(["ipsec", "restart"], timeout=40)
+        if shutil.which("systemctl", path=ENV["PATH"]):
+            run(["systemctl", "restart", "xl2tpd"], timeout=30)
+        ctl = shutil.which("xl2tpd-control", path=ENV["PATH"])
+        if ctl:
+            run([ctl, "connect", "filtergate"], timeout=20)
+        else:
+            for fifo in ("/var/run/xl2tpd/xl2tpd.control", "/run/xl2tpd/xl2tpd.control"):
+                try:
+                    with open(fifo, "w") as f:
+                        f.write("c filtergate\n")
+                    break
+                except Exception:
+                    pass
+        return 0
+    if kind == "sstp":
+        port = int(p.get("port") or 443)
+        need(port in range(1, 65536), "port")
+        log = f"{BASE}/logs/sstp-{pid}.log"
+        write_root(log, "", 0o600)
+        cmd = ["sstpc", "--cert-warn", "--user", plain(p.get("username"), "user"),
+               f"{host(p.get('server'))}:{port}",
+               "require-mschap-v2", "noauth", "noccp", "mtu", "1400", "mru", "1400",
+               "ipcp-accept-local", "ipcp-accept-remote", "defaultroute", "replacedefaultroute",
+               "usepeerdns", "noipdefault", "lcp-echo-interval", "30", "lcp-echo-failure", "4"]
+        exe = shutil.which(cmd[0], path=ENV["PATH"])
+        need(exe, "sstpc نصب نیست")
+        # sstpc رمز را از ترمینال می‌پرسد؛ با pty می‌دهیم تا رمز در argv/ps نباشد
+        master, slave = pty.openpty()
+        with open(log, "ab") as lf:
+            subprocess.Popen([exe] + cmd[1:], stdin=slave, stdout=lf, stderr=lf,
+                             env=ENV, start_new_session=True, close_fds=True)
+        os.close(slave)
+        try:
+            time.sleep(1.0)
+            os.write(master, (str(p.get("password") or "") + "\n").encode())
+        except Exception:
+            pass
+        finally:
+            try:
+                os.close(master)
+            except Exception:
+                pass
+        return 0
+    if kind == "openconnect":
+        iface = f"tun{int(pid[-2:]) + 10}"
+        cmd = ["openconnect", "--background", "--pid-file", f"{RUNDIR}/oc-{pid}.pid", "-i", iface]
+        if p.get("username"):
+            cmd += ["--user", plain(p["username"], "user")]
+        if p.get("password"):
+            cmd += ["--passwd-on-stdin"]
+        if p.get("protocol"):
+            need(p["protocol"] in ("anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"), "protocol")
+            cmd += ["--protocol", p["protocol"]]
+        if p.get("group"):
+            cmd += ["--authgroup", plain(p["group"], "group")]
+        need(not p.get("cert"), "گواهی فایلی در OpenConnect از پنل پشتیبانی نمی‌شود")
+        if p.get("insecure"):
+            cmd += ["--no-cert-check"]
+        cmd.append(host(p.get("server")))
+        return run(cmd, input=str(p.get("password") or "") + "\n", text=True, timeout=55)
+    raise Denied("نوع VPN پشتیبانی نمی‌شود")
+
+
+def vpn_down_all():
+    for proc in (["pkill", "-f", "fgovpn-"], ["pkill", "-x", "sstpc"], ["pkill", "-x", "openconnect"],
+                 ["wg-quick", "down", "filtergate"]):
+        if shutil.which(proc[0], path=ENV["PATH"]):
+            quiet(proc)
+
+
+def cmd_vpn_down(args):
+    need(len(args) == 1 and args[0].isdigit(), "profile id")
+    p = next((x for x in profiles() if x.get("id") == args[0]), None)
+    need(p, "profile not found")
+    kind = p.get("type")
+    if kind in ("openvpn", "vpngate"):
+        quiet(["pkill", "-f", f"fgovpn-{args[0]}"])
+    elif kind == "wireguard":
+        quiet(["wg-quick", "down", "filtergate"])
+    elif kind in ("sstp", "openconnect"):
+        quiet(["pkill", "-x", "sstpc" if kind == "sstp" else "openconnect"])
+    elif kind == "l2tp":
+        if shutil.which("ipsec", path=ENV["PATH"]):
+            quiet(["ipsec", "down", "filtergate-l2tp"])
+        if shutil.which("systemctl", path=ENV["PATH"]):
+            quiet(["systemctl", "stop", "xl2tpd"])
+        quiet(["pkill", "-x", "xl2tpd"])
+        quiet(["pkill", "-x", "pppd"])
+    return 0
+
+
+# ------------------------------------------------- حالت اینترنت مستقیم
+PROXY_UNITS = ["filtergate-xray", "filtergate-psiphon", "tun2socks"]
+
+
+def apply_rules():
+    return run([f"{BASE}/setup-net.sh"], timeout=90)
+
+
+def cmd_direct(args):
+    need(args in (["on"], ["off"]), "on|off")
+    if args == ["on"]:
+        if not os.path.exists(FLAG):
+            was = [u for u in PROXY_UNITS if quiet(["systemctl", "is-active", "--quiet", u]) == 0]
+            write_root(FLAG, "\n".join(was) + "\n")
+        vpn_down_all()
+        for u in PROXY_UNITS:
+            quiet(["systemctl", "stop", u])
+        rc = apply_rules()
+        if rc != 0:             # حالت نیمه‌کاره نماند
+            cmd_direct(["off"])
+        return rc
+    if not os.path.exists(FLAG):
+        return 0
+    was = [u for u in open(FLAG, encoding="utf-8").read().split() if u in PROXY_UNITS]
+    os.unlink(FLAG)
+    for u in was or ["filtergate-xray", "tun2socks"]:
+        quiet(["systemctl", "start", u])
+    return apply_rules()
+
+
+# ------------------------------------------------- نگهداری
+def py(code):
+    return run([f"{BASE}/venv/bin/python", "-I", "-c",
+                f"import sys,json; sys.path.insert(0,'{BASE}/lib'); import xray_manager as xm; " + code],
+               timeout=600)
+
+
+def cmd_update_core(args):
+    need(args in ([], ["--force"]), "args")
+    return py(f"print(json.dumps(xm.install_or_update(force={bool(args)})))")
+
+
+def cmd_geodata(args):
+    need(not args, "args")
+    return py("print(json.dumps(xm.ensure_geodata(force=True)))")
+
+
+def cmd_install_psiphon(args):
+    need(not args, "args")
+    return py("print(json.dumps(xm.install_psiphon()))")
+
+
+def cmd_set_if(args):
+    """به‌روزرسانی نقش کارت در config.env (فایل مال root است)."""
+    need(len(args) == 2 and args[0] in ("wan", "lan", "wifi"), "args")
+    need(IFNAME.match(args[1]) and not args[1].startswith("-"), "ifname")
+    key = {"wan": "WAN_IF", "lan": "LAN_IF", "wifi": "WIFI_IF"}[args[0]]
+    path = f"{BASE}/config.env"
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        raise Denied("config.env خوانده نشد")
+    out, found = [], False
+    for line in lines:
+        if line.strip().startswith(key + "="):
+            out.append(f"{key}={args[1]}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        out.append(f"{key}={args[1]}")
+    write_root(path, "\n".join(out) + "\n", 0o640)
+    try:
+        os.chown(path, 0, grp.getgrnam("fgpanel").gr_gid)
+    except Exception:
+        pass
+    return 0
+
+
+def cmd_cfscan(args):
+    """اسکن کلودفلر را در پروسه‌ی جدا با کاربر fgscan اجرا می‌کند.
+    fgscan در nat OUTPUT از REDIRECT مستثنی است، پس اسکن «مستقیم» از WAN
+    این سرور (نه از تونل) خارج می‌شود — همان مسیری که کلاینت‌های ایران دارند."""
+    need(not args, "args")
+    try:
+        pw = pwd.getpwnam("fgscan")
+    except KeyError:
+        raise Denied("کاربر fgscan ساخته نشده؛ install.sh را دوباره اجرا کنید")
+    raw = sys.stdin.buffer.read(1024 * 1024)
+    try:
+        req = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise Denied("JSON نامعتبر")
+    need(isinstance(req, dict), "json")
+    allowed = ("count", "ports", "deep", "do_speed", "cidrs", "via", "sni",
+               "timeout", "concurrency", "retries", "speed_seconds", "min_speed")
+    q = {k: req[k] for k in allowed if k in req}
+    if q.get("via") not in ("direct", "tunnel"):
+        q["via"] = "direct"
+    env = {"PATH": ENV["PATH"], "HOME": "/tmp", "LANG": "C.UTF-8",
+           "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
+           "FG_CFSCAN_TUNNEL": "1" if q["via"] == "tunnel" else "0",
+           "FG_SOCKS_PORT": cfg("SOCKS_PORT", "1080") or "1080"}
+    py = f"{BASE}/venv/bin/python"
+    if not os.path.exists(py):
+        py = shutil.which("python3", path=ENV["PATH"]) or "python3"
+    script = f"{BASE}/lib/cfscan.py"
+    kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+              text=True, env=env, cwd="/tmp")
+    try:
+        proc = subprocess.Popen([py, script, "worker"], user=pw.pw_uid,
+                                group=pw.pw_gid, extra_groups=[], **kw)
+    except TypeError:
+        def demote():
+            os.setgroups([])
+            os.setgid(pw.pw_gid)
+            os.setuid(pw.pw_uid)
+        proc = subprocess.Popen([py, script, "worker"], preexec_fn=demote, **kw)
+    out = []
+    t = threading.Thread(target=lambda: out.append(proc.stdout.read()), daemon=True)
+    t.start()
+    try:
+        proc.stdin.write(json.dumps(q, ensure_ascii=False))
+        proc.stdin.close()
+    except Exception:
+        pass
+    for line in proc.stderr:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    t.join(timeout=15)
+    rc = proc.wait()
+    if out and out[0]:
+        sys.stdout.write(out[0])
+        sys.stdout.flush()
+    return rc
+
+
+def cmd_ap_prep(args):
+    """آماده‌سازی hostapd: unmask، drop-in برای خالی‌کردن ConditionFileNotEmpty و daemon-reload"""
+    need(not args, "args")
+    dropin = ("[Unit]\nConditionFileNotEmpty=\n\n[Service]\n"
+              "EnvironmentFile=-/etc/default/hostapd\n")
+    path = "/etc/systemd/system/hostapd.service.d/filtergate.conf"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_root(path, dropin, 0o644)
+    if shutil.which("systemctl", path=ENV["PATH"]):
+        run(["systemctl", "unmask", "hostapd"], timeout=20)
+        run(["systemctl", "daemon-reload"], timeout=30)
+    return 0
+
+
+def cmd_pkg_upgrade(args):
+    need(not args, "args")
+    if shutil.which("apt-get"):
+        return run(["apt-get", "update"]) or run(["apt-get", "-y", "upgrade", "--with-new-pkgs"])
+    for m in ("dnf", "yum"):
+        if shutil.which(m):
+            return run([m, "upgrade", "-y"])
+    return run(["pacman", "-Syu", "--noconfirm"])
+
+
+def ver(s):
+    return tuple(int(x) for x in re.findall(r"\d+", s)[:3])
+
+
+def cmd_self_update(args):
+    """آدرس فقط از config.env (مالک root)؛ نسخه‌ی قدیمی‌تر نصب نمی‌شود."""
+    need(not args, "args")
+    repo = cfg("PANEL_REPO", "alirezani/filtergate")
+    need(re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo), "repo")
+    tmp = tempfile.mkdtemp(prefix="fg-update-")
+    url = f"https://github.com/{repo}/archive/refs/heads/main.tar.gz"
+    need(run(["curl", "-fsSL", "--proto", "=https", "-o", f"{tmp}/p.tar.gz", url], timeout=180) == 0, "download")
+    need(run(["tar", "xzf", f"{tmp}/p.tar.gz", "-C", tmp], timeout=60) == 0, "extract")
+    src = next((os.path.join(tmp, d) for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))), "")
+    need(src and os.path.isfile(f"{src}/install.sh") and os.path.isfile(f"{src}/bin/fg-root"),
+         "نسخه‌ی گیت‌هاب اصلاحات امنیتی را ندارد؛ نصب نشد")
+    need(ver(open(f"{src}/VERSION").read()) >= ver(open(f"{BASE}/VERSION").read()), "نسخه‌ی قدیمی‌تر")
+    return run(["systemd-run", "--collect", "--unit=filtergate-selfupdate", "bash", f"{src}/install.sh"])
+
+
+COMMANDS = {
+    "net": cmd_net, "write": cmd_write, "vpn-up": cmd_vpn_up, "vpn-down": cmd_vpn_down,
+    "direct": cmd_direct, "update-core": cmd_update_core, "geodata": cmd_geodata,
+    "install-psiphon": cmd_install_psiphon, "pkg-upgrade": cmd_pkg_upgrade,
+    "set-if": cmd_set_if, "ap-prep": cmd_ap_prep, "cfscan": cmd_cfscan,
+    "self-update": cmd_self_update,
+    "dnsmasq-test": lambda a: run(["dnsmasq", "--test"], timeout=15),
+}
+
+
+def main(argv):
+    os.umask(0o022)
+    try:
+        need(argv and argv[0] in COMMANDS, "unknown command")
+        return COMMANDS[argv[0]](argv[1:])
+    except (Denied, OSError, ValueError, subprocess.TimeoutExpired) as ex:
+        print(f"fg-root: {ex}", file=sys.stderr)
+        return 126
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
