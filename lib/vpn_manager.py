@@ -6,6 +6,8 @@
 # ============================================================
 import os, re, json, time, subprocess, shutil
 
+import priv
+
 BASE   = "/opt/filtergate"
 VPNDIR = f"{BASE}/vpn"
 LOG    = f"{BASE}/logs/vpn.log"
@@ -41,6 +43,13 @@ VPN_TYPES = [
 TYPE_MAP = {t["id"]: t for t in VPN_TYPES}
 
 
+def _to_int(v, default=0):
+    try:
+        return int(str(v).strip() or default)
+    except Exception:
+        return default
+
+
 # ============================================================
 #  کمکی
 # ============================================================
@@ -63,9 +72,11 @@ def _read_json(path, default):
 
 
 def _write_json(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".fg-json-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -83,30 +94,47 @@ def load_profiles():
 
 def save_profiles(items):
     _write_json(CFGF, items)
+    try:
+        os.chmod(CFGF, 0o600)   # رمزهای VPN داخل این فایل هستند
+    except Exception:
+        pass
+
+
+VPN_BINS = {
+    "openvpn": ["openvpn"], "vpngate": ["openvpn"], "wireguard": ["wg-quick"],
+    "l2tp": ["xl2tpd", "ipsec"], "sstp": ["sstpc"], "openconnect": ["openconnect"],
+}
 
 
 def installed(type_id):
-    t = TYPE_MAP.get(type_id)
-    if not t:
+    if type_id not in TYPE_MAP:
         return False
-    for pkg in t["pkg"].split():
-        if not shutil.which(pkg) and not _pkg_installed(pkg):
-            return False
-    return True
+    return all(shutil.which(b) for b in VPN_BINS.get(type_id, []))
 
 
-def _pkg_installed(pkg):
-    return shutil.which(pkg) is not None
+def _tun_name():
+    """نام اینترفیس tun2socks (نباید با tun مربوط به VPN اشتباه شود)"""
+    try:
+        for line in open(f"{BASE}/config.env", encoding="utf-8"):
+            s = line.strip()
+            if s.startswith("TUN_NAME="):
+                return s.split("=", 1)[1].strip() or "tun0"
+    except Exception:
+        pass
+    return "tun0"
 
 
 def active_vpn():
     """خروجی VPN فعال (interface + نوع)"""
+    skip = {_tun_name(), "wg-warp"}
     r = run(["ip", "-o", "link", "show"])
     for line in r.stdout.splitlines():
         m = re.match(r"\d+:\s+(\S+):", line)
         if not m:
             continue
         name = m.group(1).split("@")[0]
+        if name in skip:
+            continue
         for t in VPN_TYPES:
             pat = t["iface"].replace("+", "")
             if pat and name.startswith(pat):
@@ -149,22 +177,7 @@ def openvpn_up(prof):
     حتی اگر بعدش AUTH_FAILED بخورد. پس لاگ را می‌خوانیم."""
     pid = prof["id"]
     logf = f"{BASE}/logs/openvpn-{pid}.log"
-    # لاگ قبلی پاک شود تا خطای قدیمی گمراه نکند
-    try:
-        os.unlink(logf)
-    except Exception:
-        pass
-    cmd = ["sudo", "-n", "openvpn", "--config", prof["file"],
-           "--daemon", f"fgovpn-{pid}",
-           "--log", logf,
-           "--writepid", f"{VPNDIR}/openvpn-{pid}.pid",
-           "--script-security", "2",
-           "--connect-retry-max", "3"]
-    # کارت tun مجازی: با --dev tun خود openvpn شماره آزاد را می‌گیرد
-    cmd += ["--dev", "tun", "--dev-type", "tun"]
-    if prof.get("auth"):
-        cmd += ["--auth-user-pass", prof["auth"]]
-    r = run(cmd, timeout=45)
+    r = priv.call("vpn-up", pid, timeout=50)
     log(f"openvpn up {pid} rc={r.returncode} {r.stderr[:200]}")
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در اجرای OpenVPN")[-300:]}
@@ -195,14 +208,15 @@ def openvpn_up(prof):
     if ok:
         iface = ""
         ipr = run(["ip", "-o", "link", "show", "type", "tun"], timeout=8)
+        skip = {_tun_name()}
         for line in ipr.stdout.splitlines():
             m = re.match(r"\d+:\s+(\S+):", line)
-            if m:
+            if m and m.group(1) not in skip:
                 iface = m.group(1)
                 break
         return {"ok": True, "iface": iface or "tun+", "msg": "OpenVPN متصل شد"}
     # شکست: پروسه را ببند
-    run(["sudo", "-n", "pkill", "-f", f"fgovpn-{pid}"], timeout=15)
+    priv.call("vpn-down", pid, timeout=20)
     tail = ""
     try:
         tail = "".join(open(logf, encoding="utf-8", errors="ignore").readlines()[-4:])
@@ -218,7 +232,7 @@ def wireguard_add(name, conf_text):
     if "[Interface]" not in conf_text or "[Peer]" not in conf_text:
         return {"ok": False, "msg": "فایل WireGuard باید [Interface] و [Peer] داشته باشد"}
     pid = str(int(time.time() * 1000))[-8:]
-    ifname = f"wg{pid[-2:]}" if pid[-2:].isdigit() else "wg9"
+    ifname = f"wg{int(pid)}" if pid.isdigit() else f"wg{int(time.time())}"
     path = f"{VPNDIR}/{ifname}.conf"
     with open(path, "w", encoding="utf-8") as f:
         f.write(conf_text)
@@ -232,34 +246,22 @@ def wireguard_add(name, conf_text):
 
 
 def wireguard_up(prof):
-    # sudoers فقط /etc/wireguard/filtergate.conf را مجاز می‌کند، پس نام
-    # اینترفیس همیشه filtergate است (wg-quick نام فایل را از نام اینترفیس می‌سازد).
-    iface = "filtergate"
-    # کپی به /etc/wireguard و بالا آوردن
-    target = f"/etc/wireguard/{iface}.conf"
-    # sudoers فقط کپی از مسیر .tmp-wg.conf را مجاز می‌کند
-    tmp = f"{BASE}/.tmp-wg.conf"
-    try:
-        with open(prof["file"], encoding="utf-8") as f:
-            conf = f.read()
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(conf)
-    except Exception as ex:
-        return {"ok": False, "msg": f"خواندن کانفیگ WireGuard ناموفق: {ex}"}
-    r0 = run(["sudo", "-n", "cp", tmp, "/etc/wireguard/filtergate.conf"], timeout=20)
-    try:
-        os.unlink(tmp)
-    except Exception:
-        pass
-    if r0.returncode != 0:
-        return {"ok": False, "msg": "کپی کانفیگ WireGuard ناموفق: " +
-                                    (r0.stderr or "").strip()[-200:]}
-    prof["iface"] = iface
-    r = run(["sudo", "-n", "wg-quick", "up", iface], timeout=60)
-    log(f"wireguard up {iface} rc={r.returncode}")
+    r = priv.call("vpn-up", prof["id"], timeout=70)
+    log(f"wireguard up rc={r.returncode} {r.stderr[:200]}")
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در WireGuard")[-300:]}
-    return {"ok": True, "iface": iface, "msg": f"WireGuard بالا آمد ({iface})"}
+    # بررسی واقعی: اینترفیس filtergate باید ساخته و دارای IP باشد
+    ok = False
+    for _ in range(10):
+        time.sleep(1)
+        ir = run(["ip", "-4", "-o", "addr", "show", "dev", "filtergate"], timeout=8)
+        if ir.returncode == 0 and "inet " in ir.stdout:
+            ok = True
+            break
+    if not ok:
+        priv.call("vpn-down", prof["id"], timeout=20)
+        return {"ok": False, "msg": "WireGuard بالا آمد ولی کارت filtergate آدرس نگرفت"}
+    return {"ok": True, "iface": "filtergate", "msg": "WireGuard بالا آمد (filtergate)"}
 
 
 # ============================================================
@@ -282,57 +284,26 @@ def l2tp_add(name, server, username, password, psk):
 
 def l2tp_up(prof):
     pid = prof["id"]
-    server = prof["server"]
-    pppname = f"fgl2tp{pid[-2:]}" if pid[-2:].isdigit() else "fgl2tp99"
-
-    # ipsec: PSK
-    if prof.get("psk"):
-        secrets = "/etc/ipsec.secrets"
-        try:
-            with open(secrets, "a", encoding="utf-8") as f:
-                f.write(f"\n%any {server} : PSK \"{prof['psk']}\"\n")
-        except Exception as ex:
-            return {"ok": False, "msg": f"نوشتن ipsec.secrets: {ex}"}
-
-    # xl2tpd config
-    xl2tpd = "/etc/xl2tpd/xl2tpd.conf"
-    try:
-        conf = open(xl2tpd, encoding="utf-8").read()
-    except Exception:
-        conf = "[global]\nport = 1701\n"
-    if f"[lns {pppname}]" not in conf:
-        conf += (f"\n[lns {pppname}]\nip range = 192.168.99.10-192.168.99.20\n"
-                 f"ppp debug = no\npppoptfile = /etc/ppp/options.{pppname}\n"
-                 f"length bit = yes\n")
-    # پیدا کردن یا ساختن بخش lns
-    conf = re.sub(rf"\[lns {pppname}\][^\[]*", 
-                  f"[lns {pppname}]\nlns = {server}\nip range = 192.168.99.10-192.168.99.20\n"
-                  f"ppp debug = no\npppoptfile = /etc/ppp/options.{pppname}\n"
-                  f"length bit = yes\nrequire chap = yes\nrefuse pap = yes\n", conf)
-    try:
-        open(xl2tpd, "w", encoding="utf-8").write(conf)
-    except Exception as ex:
-        return {"ok": False, "msg": f"نوشتن xl2tpd.conf: {ex}"}
-
-    # ppp options
-    opts = f"/etc/ppp/options.{pppname}"
-    try:
-        with open(opts, "w", encoding="utf-8") as f:
-            f.write(f"ipcp-accept-local\nipcp-accept-remote\nrefuse-eap\n"
-                    f"require-mschap-v2\nnoccp\nnoauth\nmtu 1400\nmru 1400\n"
-                    f"user \"{prof['username']}\"\npassword \"{prof['password']}\"\n"
-                    f"connect-delay 5000\n")
-        os.chmod(opts, 0o600)
-    except Exception as ex:
-        return {"ok": False, "msg": f"نوشتن options: {ex}"}
-
-    run(["sudo", "-n", "ipsec", "restart"], timeout=40)
-    run(["sudo", "-n", "systemctl", "restart", "xl2tpd"], timeout=30)
-    r = run(["sudo", "-n", "ipsec", "up", pppname], timeout=60)
-    log(f"l2tp up {pppname} rc={r.returncode}")
+    r = priv.call("vpn-up", pid, timeout=90)
+    log(f"l2tp up {pid} rc={r.returncode} {r.stderr[:200]}")
     if r.returncode != 0:
-        return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در L2TP")[-300:]}
-    return {"ok": True, "iface": "ppp+", "msg": f"L2TP بالا آمد ({pppname})"}
+        return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در اجرای L2TP")[-300:]}
+    # صبر تا اینترفیس ppp بالا بیاید
+    iface = ""
+    for _ in range(15):
+        time.sleep(1)
+        ipr = run(["ip", "-o", "link", "show"], timeout=8)
+        for line in ipr.stdout.splitlines():
+            m = re.match(r"\d+:\s+(\S+):", line)
+            if m and m.group(1).startswith("ppp"):
+                iface = m.group(1)
+                break
+        if iface:
+            break
+    if not iface:
+        priv.call("vpn-down", pid, timeout=20)
+        return {"ok": False, "msg": "اتصال L2TP برقرار نشد (لاگ l2tp و ipsec را ببینید)"}
+    return {"ok": True, "iface": iface, "msg": "L2TP/IPsec بالا آمد"}
 
 
 # ============================================================
@@ -341,9 +312,15 @@ def l2tp_up(prof):
 def sstp_add(name, server, username, password, port=443):
     if not server or not username or not password:
         return {"ok": False, "msg": "سرور، نام کاربری و رمز لازم است"}
+    try:
+        port = int(port or 443)
+    except Exception:
+        return {"ok": False, "msg": "پورت نامعتبر"}
+    if not (1 <= port <= 65535):
+        return {"ok": False, "msg": "پورت نامعتبر"}
     pid = str(int(time.time() * 1000))[-8:]
     prof = {"id": pid, "type": "sstp", "name": name or server, "server": server,
-            "port": int(port or 443), "username": username, "password": password,
+            "port": port, "username": username, "password": password,
             "created": int(time.time()), "ping_ms": None}
     items = load_profiles()
     items.append(prof)
@@ -354,20 +331,31 @@ def sstp_add(name, server, username, password, port=443):
 
 def sstp_up(prof):
     pid = prof["id"]
-    pppname = f"fgsstp{pid[-2:]}" if pid[-2:].isdigit() else "fgsstp99"
-    # sstp-client با pppd
-    cmd = ["sudo", "-n", "sstpc",
-           f"--cert-warn", "--user", prof["username"], "--password", prof["password"],
-           f"{prof['server']}:{prof.get('port', 443)}",
-           "require-mschap-v2", "noauth", "noccp", "mtu", "1400", "mru", "1400",
-           "ipcp-accept-local", "ipcp-accept-remote", "defaultroute",
-           "replacedefaultroute", "usepeerdns", "noipdefault",
-           "lcp-echo-interval", "30", "lcp-echo-failure", "4"]
-    r = run(cmd, timeout=60)
+    r = priv.call("vpn-up", pid, timeout=30)
     log(f"sstp up {pid} rc={r.returncode}")
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در SSTP")[-300:]}
-    return {"ok": True, "iface": "ppp+", "msg": "SSTP بالا آمد"}
+    # sstpc در پس‌زمینه اجرا می‌شود؛ چند ثانیه صبر تا اتصال برقرار شود
+    ok = False
+    for _ in range(10):
+        time.sleep(1)
+        if run(["pgrep", "-x", "sstpc"], timeout=8).stdout.strip():
+            if run(["ip", "-o", "link", "show", "type", "ppp"], timeout=8).stdout.strip():
+                ok = True
+                break
+        else:
+            break
+    if not ok:
+        priv.call("vpn-down", pid, timeout=15)
+        return {"ok": False, "msg": "اتصال SSTP برقرار نشد (لاگ sstp را ببینید)"}
+    iface = "ppp+"
+    ipr = run(["ip", "-o", "link", "show"], timeout=8)
+    for line in ipr.stdout.splitlines():
+        m = re.match(r"\d+:\s+(\S+):", line)
+        if m and m.group(1).startswith("ppp"):
+            iface = m.group(1)
+            break
+    return {"ok": True, "iface": iface, "msg": "SSTP بالا آمد"}
 
 
 # ============================================================
@@ -391,26 +379,8 @@ def openconnect_add(name, server, username, password="", protocol="anyconnect",
 
 def openconnect_up(prof):
     pid = prof["id"]
-    iface = f"tun{pid[-2:]}" if pid[-2:].isdigit() else "tun8"
-    cmd = ["sudo", "-n", "openconnect", "--background", "--pid-file",
-           f"{VPNDIR}/oc-{pid}.pid", "-i", iface, "--user", prof.get("username", "")]
-    if prof.get("password"):
-        cmd += ["--passwd-on-stdin"]
-    if prof.get("protocol"):
-        cmd += ["--protocol", prof["protocol"]]
-    if prof.get("group"):
-        cmd += ["--authgroup", prof["group"]]
-    if prof.get("cert"):
-        cmd += ["--certificate", prof["cert"]]
-    if prof.get("insecure"):
-        cmd += ["--no-cert-check"]
-    cmd.append(prof["server"])
-
-    try:
-        r = subprocess.run(cmd, input=(prof.get("password", "") + "\n"),
-                           capture_output=True, text=True, timeout=60)
-    except Exception as ex:
-        return {"ok": False, "msg": str(ex)}
+    iface = f"tun{int(pid[-2:]) + 10}" if pid[-2:].isdigit() else "tun18"
+    r = priv.call("vpn-up", pid, timeout=60)
     log(f"openconnect up {pid} rc={r.returncode}")
     if r.returncode != 0:
         return {"ok": False, "msg": (r.stderr or r.stdout or "خطا در OpenConnect")[-300:]}
@@ -462,7 +432,7 @@ def vpngate_list(limit=40, country=""):
             "ping": ping,
             "score": score,
             "sessions": sessions,
-            "speed": int(d.get("Speed", "0") or 0),
+            "speed": _to_int(d.get("Speed", "0")),
             "ovpn_b64": d.get("OpenVPN_ConfigData_Base64", ""),
         })
     servers.sort(key=lambda x: (x["ping"] if x["ping"] > 0 else 9999, -x["score"]))
@@ -648,26 +618,9 @@ def vpn_down(prof_id):
     prof = next((p for p in items if p["id"] == prof_id), None)
     if not prof:
         return {"ok": False, "msg": "پروفایل پیدا نشد"}
-    t = prof.get("type")
-    if t in ("openvpn", "vpngate"):
-        pid = prof["id"]
-        run(["sudo", "-n", "pkill", "-f", f"fgovpn-{pid}"], timeout=15)
-        return {"ok": True, "msg": "OpenVPN قطع شد"}
-    if t == "wireguard":
-        run(["sudo", "-n", "wg-quick", "down", prof.get("iface") or "filtergate"], timeout=40)
-        return {"ok": True, "msg": "WireGuard قطع شد"}
-    if t == "l2tp":
-        pid = prof["id"]
-        name = f"fgl2tp{pid[-2:]}" if pid[-2:].isdigit() else "fgl2tp99"
-        run(["sudo", "-n", "ipsec", "down", name], timeout=40)
-        return {"ok": True, "msg": "L2TP قطع شد"}
-    if t == "sstp":
-        run(["sudo", "-n", "pkill", "-f", "sstpc"], timeout=15)
-        return {"ok": True, "msg": "SSTP قطع شد"}
-    if t == "openconnect":
-        run(["sudo", "-n", "pkill", "-f", "openconnect"], timeout=15)
-        return {"ok": True, "msg": "OpenConnect قطع شد"}
-    return {"ok": False, "msg": "نوع ناشناخته"}
+    r = priv.call("vpn-down", prof["id"], timeout=50)
+    return ({"ok": True, "msg": "VPN قطع شد"} if r.returncode == 0
+            else {"ok": False, "msg": (r.stderr or "قطع ناموفق")[-200:]})
 
 
 def vpn_delete(prof_id):
@@ -725,13 +678,21 @@ def vpn_status():
 
 
 def vpn_test(host="1.1.1.1", port=443, timeout=4.0):
-    """تست اتصال از داخل تونل VPN"""
+    """تست واقعی عبور ترافیک از کارت VPN فعال؛ اگر VPNی فعال نبود، تست TCP ساده"""
+    act = active_vpn()
+    if act:
+        p = vpn_probe(act.get("iface"))
+        if p.get("ok"):
+            return {"ok": True, "ms": p.get("http_ms"), "iface": act.get("iface"),
+                    "egress_ip": p.get("egress_ip", "")}
+        return {"ok": False, "msg": p.get("msg") or "ترافیک از کارت VPN عبور نکرد"}
     import socket
     try:
         t0 = time.time()
         s = socket.create_connection((host, port), timeout)
         s.close()
-        return {"ok": True, "ms": round((time.time() - t0) * 1000, 1)}
+        return {"ok": True, "ms": round((time.time() - t0) * 1000, 1),
+                "msg": "VPN فعال نیست؛ فقط تست TCP انجام شد"}
     except Exception as ex:
         return {"ok": False, "msg": str(ex)}
 
