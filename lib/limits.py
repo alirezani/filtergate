@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """
 FilterGate — کنترل مصرف هر کلاینت
-محدودیت سرعت با tc htb، سهمیه حجم با شمارش بایت‌های conntrack/iptables
 """
-import os, json, time, subprocess, re, ipaddress
+import os, json, time, subprocess, re, ipaddress, tempfile
 
+import priv
 BASE = "/opt/filtergate"
 LIMITS = f"{BASE}/client_limits.json"
 LOG = f"{BASE}/logs/limits.log"
 
 LAN_IF_DEFAULT = "eth1"
-
 
 def _cfg(key, default=""):
     try:
@@ -22,17 +21,15 @@ def _cfg(key, default=""):
         pass
     return default
 
-
 def _run(cmd, sudo=False, timeout=30):
     if isinstance(cmd, str):
         cmd = cmd.split()
     if sudo:
-        cmd = ["sudo", "-n"] + cmd
+        cmd = priv.wrap(cmd)
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except Exception as ex:
         return subprocess.CompletedProcess(cmd, 1, "", str(ex))
-
 
 def _log(msg):
     try:
@@ -41,23 +38,19 @@ def _log(msg):
     except Exception:
         pass
 
-
 def load_limits():
     try:
         return json.load(open(LIMITS, encoding="utf-8"))
     except Exception:
         return {}
 
-
 def save_limits(d):
-    tmp = LIMITS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".fg-limits-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2, ensure_ascii=False)
     os.replace(tmp, LIMITS)
 
-
 def list_limits():
-    """لیست محدودیت‌ها با مصرف فعلی"""
     d = load_limits()
     out = []
     for ip, v in d.items():
@@ -77,12 +70,7 @@ def list_limits():
     out.sort(key=lambda x: x["ip"])
     return out
 
-
-# ============================================================
-#  شمارش مصرف
-# ============================================================
 def _usage_bytes(ip):
-    """بایت‌های مصرفی از زنجیره iptables مخصوص این IP"""
     chain = "FGACCT_" + ip.replace(".", "_")
     r = _run(["iptables", "-t", "mangle", "-L", chain, "-v", "-n", "-x"], sudo=True)
     if r.returncode != 0:
@@ -90,10 +78,9 @@ def _usage_bytes(ip):
     total = 0
     for line in r.stdout.splitlines()[2:]:
         parts = line.split()
-        if len(parts) >= 2 and parts[0].isdigit():
-            total += int(parts[0])
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            total += int(parts[1])
     return total
-
 
 def reset_usage(ip):
     chain = "FGACCT_" + ip.replace(".", "_")
@@ -104,104 +91,152 @@ def reset_usage(ip):
         save_limits(d)
     return {"ok": True, "msg": "شمارنده صفر شد"}
 
+def _valid_ipv4(ip):
+    try:
+        return str(ipaddress.IPv4Address(ip)) == ip
+    except Exception:
+        return False
 
 def _ensure_acct_chain(ip, lan_if=None):
+    if not _valid_ipv4(ip):
+        raise ValueError("آدرس IPv4 نامعتبر")
     chain = "FGACCT_" + ip.replace(".", "_")
-    lan_if = lan_if or _cfg("LAN_IF", LAN_IF_DEFAULT)
     _run(["iptables", "-t", "mangle", "-N", chain], sudo=True)
-    # هر دو جهت
-    _run(["iptables", "-t", "mangle", "-C", "FORWARD", "-s", ip, "-j", chain], sudo=True)
-    if _run(["iptables", "-t", "mangle", "-C", "FORWARD", "-s", ip, "-j", chain],
-            sudo=True).returncode != 0:
-        _run(["iptables", "-t", "mangle", "-I", "FORWARD", "-s", ip, "-j", chain], sudo=True)
-    if _run(["iptables", "-t", "mangle", "-C", "FORWARD", "-d", ip, "-j", chain],
-            sudo=True).returncode != 0:
-        _run(["iptables", "-t", "mangle", "-I", "FORWARD", "-d", ip, "-j", chain], sudo=True)
+    if _run(["iptables", "-t", "mangle", "-C", chain, "-j", "RETURN"], sudo=True).returncode != 0:
+        _run(["iptables", "-t", "mangle", "-A", chain, "-j", "RETURN"], sudo=True)
+    for direction, addr in (("-s", ip), ("-d", ip)):
+        rule = ["iptables", "-t", "mangle", "-C", "FORWARD", direction, addr, "-j", chain]
+        if _run(rule, sudo=True).returncode != 0:
+            _run(["iptables", "-t", "mangle", "-I", "FORWARD", direction, addr, "-j", chain], sudo=True)
     return chain
 
+_TC_ROOT_HANDLE = "7fff:"
+_TC_FILTER_PREF = "49152"
 
-# ============================================================
-#  محدودیت سرعت (tc htb)
-# ============================================================
-def _clear_tc(ip, lan_if):
-    """حذف محدودیت قبلی این IP"""
-    _run(["tc", "qdisc", "del", "dev", lan_if, "root"], sudo=True)
-    _run(["tc", "qdisc", "del", "dev", lan_if, "ingress"], sudo=True)
+def _tc(cmd):
+    return _run(["tc"] + cmd, sudo=True)
 
+def _tc_root_is_ours(lan_if):
+    r = _tc(["qdisc", "show", "dev", lan_if])
+    if r.returncode != 0:
+        return False
+    for line in r.stdout.splitlines():
+        if " root " in f" {line} ":
+            return _TC_ROOT_HANDLE in line
+    return False
+
+def _remove_our_tc(lan_if):
+    if _tc_root_is_ours(lan_if):
+        _tc(["qdisc", "del", "dev", lan_if, "root"])
+    base = int(_TC_FILTER_PREF)
+    for i in range(0, 4096):
+        r = _tc(["filter", "del", "dev", lan_if, "ingress", "pref", str(base + i)])
+        if r.returncode != 0:
+            break
+
+def _rebuild_tc(lan_if, limits_data):
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", lan_if or ""):
+        return {"ok": False, "msg": "نام کارت شبکه نامعتبر"}
+    has_down = [(ip, v) for ip, v in limits_data.items()
+                if _valid_ipv4(ip) and int(v.get("down_mbps") or 0) > 0]
+    has_up = [(ip, v) for ip, v in limits_data.items()
+               if _valid_ipv4(ip) and int(v.get("up_mbps") or 0) > 0]
+    if has_down and not _tc_root_is_ours(lan_if):
+        q = _tc(["qdisc", "show", "dev", lan_if])
+        root_lines = [x for x in q.stdout.splitlines() if " root " in f" {x} "]
+        if root_lines and not all(("noqueue" in x or "pfifo_fast" in x) for x in root_lines):
+            return {"ok": False, "msg": "روی کارت شبکه qdisc دیگری فعال است"}
+    _remove_our_tc(lan_if)
+    if has_down:
+        total_down = max(10, sum(int(v.get("down_mbps") or 0) for _, v in has_down))
+        commands = [
+            ["qdisc", "add", "dev", lan_if, "root", "handle", _TC_ROOT_HANDLE, "htb", "default", "1"],
+            ["class", "add", "dev", lan_if, "parent", _TC_ROOT_HANDLE, "classid", "7fff:1",
+             "htb", "rate", f"{total_down}mbit", "ceil", f"{total_down}mbit"],
+        ]
+        for minor, (ip, v) in enumerate(sorted(has_down), start=10):
+            if minor > 65500:
+                return {"ok": False, "msg": "تعداد کلاینت‌های دارای محدودیت دانلود بیش از ظرفیت کلاس‌هاست"}
+            rate = int(v.get("down_mbps") or 0)
+            cid = f"7fff:{minor}"
+            commands.extend([
+                ["class", "add", "dev", lan_if, "parent", "7fff:1", "classid", cid,
+                 "htb", "rate", f"{rate}mbit", "ceil", f"{rate}mbit"],
+                ["filter", "add", "dev", lan_if, "protocol", "ip", "parent", "7fff:",
+                 "prio", "10", "u32", "match", "ip", "dst", ip, "flowid", cid],
+            ])
+        for command in commands:
+            result = _tc(command)
+            if result.returncode != 0:
+                _remove_our_tc(lan_if)
+                return {"ok": False, "msg": (result.stderr or result.stdout or "خطای tc").strip()[-300:]}
+    if has_up:
+        q = _tc(["qdisc", "show", "dev", lan_if])
+        if "clsact" not in q.stdout:
+            r = _tc(["qdisc", "add", "dev", lan_if, "clsact"])
+            if r.returncode != 0:
+                return {"ok": False, "msg": (r.stderr or r.stdout or "ساخت clsact ناموفق").strip()[-300:]}
+        for idx, (ip, v) in enumerate(sorted(has_up)):
+            rate = int(v.get("up_mbps") or 0)
+            pref = str(int(_TC_FILTER_PREF) + idx)
+            r = _tc(["filter", "add", "dev", lan_if, "ingress", "protocol", "ip",
+                     "pref", pref, "u32", "match", "ip", "src", ip,
+                     "police", "rate", f"{rate}mbit", "burst", "256k", "drop"])
+            if r.returncode != 0:
+                _remove_our_tc(lan_if)
+                return {"ok": False, "msg": (r.stderr or r.stdout or "اعمال محدودیت آپلود ناموفق").strip()[-300:]}
+    return {"ok": True, "msg": "تنظیمات سرعت بازسازی شد"}
 
 def apply_speed(ip, down_mbps=0, up_mbps=0):
-    """محدودیت سرعت: down = دانلود کلاینت، up = آپلود کلاینت"""
+    if not _valid_ipv4(ip):
+        return {"ok": False, "msg": "IP نامعتبر"}
+    try:
+        down_mbps, up_mbps = int(down_mbps or 0), int(up_mbps or 0)
+        if down_mbps < 0 or up_mbps < 0 or down_mbps > 100000 or up_mbps > 100000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return {"ok": False, "msg": "سرعت باید عددی بین صفر تا 100000 باشد"}
     lan_if = _cfg("LAN_IF", LAN_IF_DEFAULT)
     d = load_limits()
     d.setdefault(ip, {})
-    d[ip]["down_mbps"] = int(down_mbps or 0)
-    d[ip]["up_mbps"] = int(up_mbps or 0)
+    d[ip]["down_mbps"] = down_mbps
+    d[ip]["up_mbps"] = up_mbps
     save_limits(d)
-
-    # ساخت درخت tc برای کل کارت LAN
-    _run(["tc", "qdisc", "del", "dev", lan_if, "root"], sudo=True)
-    _run(["tc", "qdisc", "del", "dev", lan_if, "ingress"], sudo=True)
-
-    if not down_mbps and not up_mbps:
-        _log(f"speed cleared for {ip}")
-        return {"ok": True, "msg": "محدودیت سرعت حذف شد"}
-
-    # سقف کل کارت: مجموع همه محدودیت‌ها + ۲۰٪
-    total_down = max(10, sum(int(v.get("down_mbps") or 0) for v in d.values()) or 100)
-    _run(["tc", "qdisc", "add", "dev", lan_if, "root", "handle", "1:",
-          "htb", "default", "30"], sudo=True)
-    _run(["tc", "class", "add", "dev", lan_if, "parent", "1:", "classid", "1:1",
-          "htb", "rate", f"{total_down}mbit", "ceil", f"{total_down}mbit"], sudo=True)
-
-    if down_mbps:
-        # کلاس برای این IP (دانلود = خروج به سمت کلاینت)
-        cid = 10 + (sum(ord(c) for c in ip) % 80)
-        _run(["tc", "class", "add", "dev", lan_if, "parent", "1:1",
-              "classid", f"1:{cid}", "htb",
-              "rate", f"{int(down_mbps)}mbit", "ceil", f"{int(down_mbps)}mbit"], sudo=True)
-        _run(["tc", "filter", "add", "dev", lan_if, "protocol", "ip",
-              "parent", "1:", "prio", "1", "u32",
-              "match", "ip", "dst", ip, "flowid", f"1:{cid}"], sudo=True)
-
-    if up_mbps:
-        # آپلود: ingress policing
-        _run(["tc", "qdisc", "add", "dev", lan_if, "handle", "ffff:",
-              "ingress"], sudo=True)
-        _run(["tc", "filter", "add", "dev", lan_if, "parent", "ffff:",
-              "protocol", "ip", "prio", "1", "u32",
-              "match", "ip", "src", ip,
-              "police", "rate", f"{int(up_mbps)}mbit", "burst", "32k",
-              "drop", "flowid", ":1"], sudo=True)
-
-    _log(f"speed set {ip} down={down_mbps} up={up_mbps}")
+    result = _rebuild_tc(lan_if, d)
+    _log(f"speed {'set' if result.get('ok') else 'error'} {ip} down={down_mbps} up={up_mbps}: {result.get('msg')}")
+    if not result.get("ok"):
+        return result
     return {"ok": True, "msg": f"محدودیت {down_mbps or '—'}/{up_mbps or '—'} Mbps اعمال شد"}
 
+def _sync_block_chain(data):
+    chain = "FG_LIMITS"
+    _run(["iptables", "-N", chain], sudo=True)
+    _run(["iptables", "-F", chain], sudo=True)
+    for ip, value in sorted(data.items()):
+        if not _valid_ipv4(ip):
+            continue
+        for direction in ("-s", "-d"):
+            while _run(["iptables", "-C", "FORWARD", direction, ip, "-j", "DROP"], sudo=True).returncode == 0:
+                _run(["iptables", "-D", "FORWARD", direction, ip, "-j", "DROP"], sudo=True)
+        if value.get("blocked"):
+            _run(["iptables", "-A", chain, "-s", ip, "-j", "DROP"], sudo=True)
+            _run(["iptables", "-A", chain, "-d", ip, "-j", "DROP"], sudo=True)
+    if _run(["iptables", "-C", "FORWARD", "-j", chain], sudo=True).returncode != 0:
+        _run(["iptables", "-I", "FORWARD", "-j", chain], sudo=True)
 
-# ============================================================
-#  بلاک / آنبلاک با سهمیه
-# ============================================================
 def set_blocked(ip, blocked):
-    lan_if = _cfg("LAN_IF", LAN_IF_DEFAULT)
+    if not _valid_ipv4(ip):
+        return {"ok": False, "msg": "آدرس IPv4 نامعتبر"}
     d = load_limits()
     d.setdefault(ip, {})
     d[ip]["blocked"] = bool(blocked)
     save_limits(d)
-
-    if blocked:
-        if _run(["iptables", "-C", "FORWARD", "-s", ip, "-j", "DROP"], sudo=True).returncode != 0:
-            _run(["iptables", "-I", "FORWARD", "-s", ip, "-j", "DROP"], sudo=True)
-        if _run(["iptables", "-C", "FORWARD", "-d", ip, "-j", "DROP"], sudo=True).returncode != 0:
-            _run(["iptables", "-I", "FORWARD", "-d", ip, "-j", "DROP"], sudo=True)
-        _log(f"blocked {ip}")
-    else:
-        _run(["iptables", "-D", "FORWARD", "-s", ip, "-j", "DROP"], sudo=True)
-        _run(["iptables", "-D", "FORWARD", "-d", ip, "-j", "DROP"], sudo=True)
-        _log(f"unblocked {ip}")
+    _sync_block_chain(d)
+    _log(f"{'blocked' if blocked else 'unblocked'} {ip}")
     return {"ok": True, "msg": "مسدود شد" if blocked else "آزاد شد"}
 
-
 def add_client(ip, name="", down_mbps=0, up_mbps=0, quota_mb=0):
-    if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip or ""):
+    if not _valid_ipv4(ip):
         return {"ok": False, "msg": "IP نامعتبر"}
     d = load_limits()
     d.setdefault(ip, {})
@@ -213,9 +248,7 @@ def add_client(ip, name="", down_mbps=0, up_mbps=0, quota_mb=0):
         apply_speed(ip, down_mbps, up_mbps)
     return {"ok": True, "msg": "کلاینت اضافه شد"}
 
-
 def remove_client(ip):
-    # اعتبارسنجی IP تا نام زنجیره iptables دستکاری‌پذیر نباشد
     try:
         ipaddress.ip_address(ip)
     except Exception:
@@ -223,7 +256,6 @@ def remove_client(ip):
     d = load_limits()
     if ip in d:
         set_blocked(ip, False)
-        apply_speed(ip, 0, 0)
         chain = "FGACCT_" + ip.replace(".", "_")
         _run(["iptables", "-t", "mangle", "-D", "FORWARD", "-s", ip, "-j", chain], sudo=True)
         _run(["iptables", "-t", "mangle", "-D", "FORWARD", "-d", ip, "-j", chain], sudo=True)
@@ -231,11 +263,11 @@ def remove_client(ip):
         _run(["iptables", "-t", "mangle", "-X", chain], sudo=True)
         d.pop(ip, None)
         save_limits(d)
+        _sync_block_chain(d)
+        _rebuild_tc(_cfg("LAN_IF", LAN_IF_DEFAULT), d)
     return {"ok": True, "msg": "کلاینت حذف شد"}
 
-
 def enforce_quotas():
-    """چک دوره‌ای: هر کلاینت که از سهمیه گذشت بلاک شود"""
     if _cfg("CLIENT_LIMITS", "1") != "1":
         return {"ok": True, "checked": 0}
     d = load_limits()
@@ -244,18 +276,21 @@ def enforce_quotas():
         quota = int(v.get("quota_mb") or 0)
         if not quota:
             continue
+        try:
+            _ensure_acct_chain(ip)
+        except Exception:
+            pass
         used = _usage_bytes(ip)
         if used >= quota * 1024 * 1024 and not v.get("blocked"):
             set_blocked(ip, True)
             acted.append(ip)
             try:
                 import notifier
-                notifier.send(f"🚫 FilterGate: کلاینت {ip} به سهمیه {quota}MB رسید و قطع شد",
+                notifier.send(f"FilterGate: client {ip} reached quota {quota}MB and was blocked",
                               kind="quota")
             except Exception:
                 pass
     return {"ok": True, "blocked": acted}
-
 
 if __name__ == "__main__":
     import sys
