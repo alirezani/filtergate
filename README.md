@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | 
 - **هسته:** Xray-core — همیشه آخرین نسخه از گیت‌هاب، با به‌روزرسانی خودکار روزانه
 - **پروتکل‌ها:** VLESS (Reality / WS / gRPC / TLS)، VMess، Trojan، Shadowsocks
 - **ساب‌اسکرایب:** آدرس ساب را بدهید، لینک‌ها خودکار گرفته و پینگ می‌شوند
-- **سایفون:** خروجی جایگزین با انتخاب کشور و تنظیم دستی/اتوماتیک IP لبه
+- **سایفون:** خروجی جایگزین با انتخاب کشور خروجی (سایفون سرورهایش را از فهرست امضاشدهٔ خودش می‌گیرد و IP لبه CDN ندارد)
 - **شبکه:** انتخاب دستی/اتوماتیک IP و DNS، نقش‌دهی و تغییر نام کارت‌ها
 - **Wi-Fi:** حالت اکسس‌پوینت کامل (SSID، رمز، باند، کانال، کشور، جداسازی کلاینت)
 - **VPN سیستمی:** OpenVPN، WireGuard، L2TP/IPsec، SSTP، OpenConnect، VPN Gate
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/alirezani/filtergate/main/get.sh | 
 
 | کلید | پیش‌فرض | توضیح |
 |---|---|---|
-| `SMART_ROUTING` | `1` | سایت‌های ایرانی (`geoip:ir`, `geosite:category-ir`) مستقیم بروند |
+| `SMART_ROUTING` | `1` | دامنه‌های ایرانی (`.ir` و `geosite:category-ir`) مستقیم بروند؛ `geoip:ir` عمداً استفاده نمی‌شود |
 | `BYPASS_WHITELIST` | `1` | لیست سفید پنل هم مستقیم برود |
 | `UDP_RELAY` | `1` | عبور UDP از تونل با tun2socks |
 | `FALLBACK_ENABLED` | `1` | سوییچ خودکار روی خرابی خروجی |
@@ -131,7 +131,7 @@ nano config.env      # WAN_IF / LAN_IF / LAN_IP / WIFI_IF
 | افزودن لینک | پنل → **لینک‌ها و پینگ** |
 | افزودن ساب | پنل → **ساب‌اسکرایب** |
 | انتخاب خروجی | پنل → **خروجی‌ها** → «پینگ همه» → «انتخاب خودکار بهترین» |
-| کشور/لبه سایفون | پنل → **هسته Xray** → بخش‌های سایفون |
+| کشور خروجی سایفون | پنل → **هسته Xray** → بخش سایفون |
 | VPN (OpenVPN/L2TP/SSTP/OpenConnect/VPN Gate) | پنل → **VPN** |
 | Cloudflare WARP | پنل → **VPN** → کارت WARP → «ثبت» |
 | مصرف CPU/RAM و دمای سیستم | پنل → **داشبورد** |
@@ -173,7 +173,7 @@ DNS     : 192.168.10.1
 ├── config.env           # تنظیمات اصلی
 ├── xray.json            # کانفیگ هسته (از پنل ساخته می‌شود)
 ├── psiphon.config       # کانفیگ سایفون
-├── psiphon_edges.json   # لیست IPهای لبه سایفون
+├── psiphon_edges.json   # وضعیت قدیمی لبهٔ سایفون (فقط حالت خودکار)
 ├── network.json         # نقش/نام/IP کارت‌ها
 ├── wifi.json            # تنظیمات اکسس‌پوینت
 ├── links.json           # لینک‌های ذخیره‌شده
@@ -271,10 +271,12 @@ sudo systemctl daemon-reload
 
 - **DDNS**: پشتیبانی Cloudflare، DuckDNS، No-IP، Dynu، FreeDNS، Namecheap و URL دلخواه — با تب اختصاصی، وضعیت، تطابق DNS و تاریخچه.
 - **DHCP Server روی LAN و اکسس‌پوینت Wi-Fi**: از پنل فعال/غیرفعال می‌شود، بازه و Lease قابل تنظیم است و جدول کلاینت‌های متصل نمایش داده می‌شود.
-- **اسکنر IP کلودفلر**: علاوه بر پینگ، TLS واقعی، `colo` از `/cdn-cgi/trace`، سرعت دانلود واقعی و تشخیص IP تمیز/آلوده را می‌سنجد و امتیاز ترکیبی می‌دهد.
+- **اسکنر IP کلودفلر**: تست TCP روی چند پورت، TLS واقعی با SNI دلخواه روی پورت‌های باز، `colo` از `/cdn-cgi/trace`، تست پایداری، سرعت دانلود واقعی و تشخیص IP تمیز/آلوده. ۷۵٪ IPهای اسکن‌شده از رنج‌های کوچک و IPهای `/32` لیست‌های تمیز می‌آیند تا در رنج‌های بزرگ گم نشوند. حالت «مستقیم از WAN» با کاربر `fgscan` از همان مسیر ایران تست می‌کند؛ حالت «تونل Xray» برای سرور خارج از ایران است. IP تکی و رنج دستی پشتیبانی می‌شود.
+  - **نتیجه کجا استفاده می‌شود؟** IP تمیز فقط برای لینک‌های Xray با TLS که دامنه‌شان روی کلودفلر است (VLESS/VMess/Trojan، نه REALITY). دکمهٔ «اعمال» در جدول نتایج، آدرس (host) و پورت آن لینک را با IP تمیز عوض می‌کند و SNI/Host همان دامنهٔ خود لینک می‌ماند؛ اگر لینک فعال باشد هسته ری‌استارت می‌شود. **در سایفون استفاده نمی‌شود**: سایفون IP لبه CDN ندارد و سرورهایش را از فهرست امضاشدهٔ خودش می‌گیرد.
+  - صفحهٔ «CDN لبه» فقط پینگ دامنه‌های CDN را نشان می‌دهد (برای انتخاب SNI/Host لینک‌ها) و اسکنر نیست.
 - **گراف آخرین خروجی V2Ray و VPN در داشبورد** (پینگ، سرعت، IP خروجی) با نمونه‌گیری خودکار هر ۵ دقیقه.
 - **خاموش/ری‌استارت سرور از داشبورد** با تأیید رمز پنل و ۳۰ ثانیه فرصت لغو.
-- **تست واقعی خروجی‌ها**: برای V2Ray پینگ TCP + TLS/REALITY + پاسخ مسیر + اعتبار کانفیگ با خود هسته؛ برای VPN بررسی واقعی عبور ترافیک از کارت.
+- **تست واقعی خروجی‌ها**: برای V2Ray پینگ TCP + TLS/REALITY + پاسخ مسیر + اجرای موقت هسته و عبور واقعی HTTP از تونل؛ برای VPN بررسی واقعی عبور ترافیک از کارت.
 - **VPN Gate**: تست واقعی سرورها (TCP/HTTPS) به‌جای عدد «Ping» خود سایت.
 - **پیشنهاد DNS با پینگ** برای WAN و LAN (۹ ارائه‌دهنده داخلی و خارجی).
 - **تشخیص کارت شبکه جدید** با بنر هشدار و دکمهٔ تشخیص خودکار.
@@ -312,8 +314,18 @@ sudo iptables -t nat -D OUTPUT -j FG_OUTPUT 2>/dev/null
 sudo iptables -t nat -D POSTROUTING -j FG_POSTROUTING 2>/dev/null
 sudo iptables -D FORWARD -j FG_FORWARD 2>/dev/null
 sudo iptables -D INPUT -j FG_INPUT 2>/dev/null
-sudo ip rule del pref 99 2>/dev/null; sudo ip rule del pref 100 2>/dev/null
-sudo ip route flush table 100 2>/dev/null
+# فقط rule و routeهای دقیق متعلق به نسخه قدیمی FilterGate
+sudo ip rule del pref 99 iif lo lookup main 2>/dev/null || true
+sudo ip rule del pref 100 fwmark 0x1 lookup 100 2>/dev/null || true
+sudo ip rule del pref 10990 fwmark 0x1 lookup 51820 2>/dev/null || true
+sudo ip route del default dev tun0 table 100 2>/dev/null || true
+sudo ip route del default dev tun0 table 51820 2>/dev/null || true
 sudo ip tuntap del mode tun dev tun0 2>/dev/null
 sudo userdel fgpanel 2>/dev/null
+sudo userdel fgscan 2>/dev/null
 ```
+
+
+## FilterGate 1.3.1
+
+اصلاحات پایداری، شبکه، محدودیت سرعت و امنیت پنل در فایل `CHANGES-1.3.1.md` ثبت شده است. در این نسخه، جدول‌های مسیریابی و qdiscهای متعلق به سرویس‌های دیگر به‌صورت سراسری پاک نمی‌شوند.
