@@ -23,6 +23,7 @@ WIFI_IF="${WIFI_IF:-}"
 # کلاینت‌های وای‌فای هم باید پروکسی شوند، پس مثل LAN_IF با آن رفتار می‌کنیم.
 AP_IF=""
 [[ -f /opt/filtergate/ap_iface ]] && AP_IF=$(head -1 /opt/filtergate/ap_iface | tr -d '[:space:]')
+[[ "$AP_IF" =~ ^[A-Za-z0-9_.-]{0,15}$ ]] || AP_IF=""
 LAN_IFS="$LAN_IF"
 if [[ -n "$AP_IF" ]] && [[ "$AP_IF" != "$LAN_IF" ]] && ip link show "$AP_IF" >/dev/null 2>&1; then
     LAN_IFS="$LAN_IF $AP_IF"
@@ -45,7 +46,7 @@ REDSOCKS_PORT="${REDSOCKS_PORT:-12345}"
 PANEL_PORT="${PANEL_PORT:-8080}"
 TUN_NAME="${TUN_NAME:-tun0}"
 TUN2SOCKS_BIN="${TUN2SOCKS_BIN:-/usr/local/bin/tun2socks}"
-DNS_STUB_PORT=53053
+DNS_STUB_PORT="${DNS_STUB_PORT:-53053}"
 LOGDIR=/opt/filtergate/logs
 
 # باید با XRAY_SO_MARK در lib/xray_manager.py یکی باشد
@@ -69,17 +70,33 @@ if [[ "$WAN_IF" == "$LAN_IF" ]]; then
 fi
 if (( MISSING_IF )); then
     log "قواعد ساخته نشد؛ بعد از اصلاح config.env دوباره اجرا کنید."
-    exit 0
+    exit 3
 fi
 
+# حالت اینترنت مستقیم: بدون redsocks/tun؛ فقط NAT معمولی
+DIRECT=0
+[[ -f /opt/filtergate/direct_mode ]] && DIRECT=1
+
 UDP_ACTIVE=0
-if [[ "${UDP_RELAY:-0}" == "1" && -x "$TUN2SOCKS_BIN" ]]; then
+if (( ! DIRECT )) && [[ "${UDP_RELAY:-0}" == "1" && -x "$TUN2SOCKS_BIN" ]]; then
     UDP_ACTIVE=1
 fi
 
 # ============================================================
 #  پاکسازی قواعد قبلی (فقط زنجیره‌های خود FilterGate)
 # ============================================================
+# بررسی تداخل قبل از هر تغییر: اگر اولویت/جدول مربوط به سرویس دیگری است،
+# بدون دست‌زدن به قواعد فعلی متوقف می‌شویم.
+if (( ! DIRECT )); then
+    if ip rule show | grep -E '^10990:' | grep -vq 'fwmark 0x1 lookup 51820'; then
+        log "خطا: اولویت policy rule شماره 10990 توسط سرویس دیگری استفاده شده است."; exit 4
+    fi
+    other_routes=$(ip route show table 51820 2>/dev/null | grep -v "^default dev ${TUN_NAME} " || true)
+    if [[ -n "$other_routes" ]]; then
+        log "خطا: جدول مسیریابی 51820 توسط سرویس دیگری استفاده شده است."; exit 4
+    fi
+fi
+
 del_jump() {   # table parent [extra match args...] chain
     local t="$1" parent="$2"; shift 2
     while iptables -t "$t" -D "$parent" "$@" 2>/dev/null; do :; done
@@ -101,11 +118,14 @@ for spec in "nat PREROUTING FG_PREROUTING" "nat OUTPUT FG_OUTPUT" \
     drop_chain "$1" "$3"
 done
 
-for p in 99 100 200; do
-    while ip rule del pref "$p" 2>/dev/null; do :; done
-done
-ip route flush table 100 2>/dev/null || true
-ip route flush table 200 2>/dev/null || true
+# فقط Ruleهای شناخته‌شده‌ی نسخه‌های قدیمی FilterGate را با selector دقیق
+# حذف می‌کنیم؛ هرگز تمام Ruleهای یک priority یا یک routing table پاک نمی‌شود.
+while ip rule del pref 100 fwmark "$UDP_MARK" lookup 100 2>/dev/null; do :; done
+while ip rule del pref 10990 fwmark "$UDP_MARK" lookup 51820 2>/dev/null; do :; done
+while ip rule del pref 99 iif lo lookup main 2>/dev/null; do :; done
+# فقط default routeهای دقیق FilterGate حذف شوند؛ هیچ tableای flush نمی‌شود.
+ip route del default dev "$TUN_NAME" table 100 2>/dev/null || true
+ip route del default dev "$TUN_NAME" table 51820 2>/dev/null || true
 
 # ============================================================
 #  کارت‌ها و sysctl
@@ -161,14 +181,15 @@ if (( UDP_ACTIVE )); then
     ip link set dev "$TUN_NAME" up
     sysctl -w "net.ipv4.conf.${TUN_NAME}.rp_filter=2" >/dev/null 2>&1 || true
 
-    ip rule add pref 100 fwmark "$UDP_MARK" lookup 100
-    ip route replace default dev "$TUN_NAME" table 100
+    # جدول/اولویت اختصاصی FilterGate؛ اگر قبلاً اشغال شده باشد، به تنظیمات
+    # سرویس دیگر دست نمی‌زنیم و به‌جای overwrite با خطای روشن متوقف می‌شویم.
+    ip route add default dev "$TUN_NAME" table 51820
+    ip rule add pref 10990 fwmark "$UDP_MARK" lookup 51820
     log "UDP relay (tun2socks → $TUN_NAME) فعال شد"
 else
     log "UDP relay خاموش است — UDP کلاینت‌ها مستقیم از WAN می‌رود"
 fi
-# ترافیک سرور خودش همیشه با جدول main مسیریابی شود
-ip rule add pref 99 iif lo lookup main
+# به rule سراسری برای iif lo نیازی نیست؛ ترافیک محلی از main استفاده می‌کند.
 
 # افزودن jump فقط اگر موجود نباشد (جلوگیری از تکرار قاعده پس از هر اجرا/بوت)
 add_jump() {   # table parent chain
@@ -203,9 +224,11 @@ for iif in $LAN_IFS; do
     iptables -A FG_INPUT -i "$iif" -j ACCEPT
 done
 iptables -A FG_INPUT -i "$WAN_IF" -p tcp --dport "$REDSOCKS_PORT" -j DROP
-if ! iptables -C INPUT -j FG_INPUT 2>/dev/null; then
-    iptables -A INPUT -j FG_INPUT
+# پنل از سمت WAN بسته است مگر PANEL_WAN_ACCESS=1
+if [[ "${PANEL_WAN_ACCESS:-0}" != "1" ]]; then
+    iptables -A FG_INPUT -i "$WAN_IF" -p tcp --dport "$PANEL_PORT" -j DROP
 fi
+iptables -I INPUT 1 -j FG_INPUT
 
 for iif in $LAN_IFS; do
     # آدرس درگاه همان کارتی که بسته از آن آمده (LAN یا ساب‌نت جدا‌ی AP)
@@ -231,8 +254,10 @@ for iif in $LAN_IFS; do
     iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp --dport "$PANEL_PORT" -j RETURN
 
     # --- هر TCP از کلاینت → redsocks → SOCKS5 هسته ---
-    iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp \
-            -j REDIRECT --to-ports "$REDSOCKS_PORT"
+    if (( ! DIRECT )); then
+        iptables -t nat -A FG_PREROUTING -i "$iif" -p tcp \
+                -j REDIRECT --to-ports "$REDSOCKS_PORT"
+    fi
 
     # --- mangle: مارک UDP (به‌جز DNS و مقصدهای خصوصی) ---
     if (( UDP_ACTIVE )); then
@@ -265,8 +290,22 @@ for net in $PRIV_NETS; do
 done
 # ترافیک UDP خروجیِ خود سرور (مثل QUIC) هم نباید بی‌دلیل قطع شود
 iptables -t nat -A FG_OUTPUT -p udp -j RETURN
-iptables -t nat -A FG_OUTPUT -p tcp -j REDIRECT --to-ports "$REDSOCKS_PORT"
-add_jump nat OUTPUT FG_OUTPUT
+# سایفون با کاربر خودش اجرا می‌شود و نباید دوباره به redsocks برگردد
+if id -u fgpsiphon >/dev/null 2>&1; then
+    iptables -t nat -A FG_OUTPUT -m owner --uid-owner fgpsiphon -j RETURN
+fi
+# خروجی خود Xray (fgxray) نباید دوباره به redsocks برگردد؛ حتی اگر mark کار نکند
+if id -u fgxray >/dev/null 2>&1; then
+    iptables -t nat -A FG_OUTPUT -m owner --uid-owner fgxray -j RETURN
+fi
+# اسکنر کلودفلر (fgscan) مستقیم از WAN خارج شود تا نتیجه از نقطه نظر ایران باشد
+if id -u fgscan >/dev/null 2>&1; then
+    iptables -t nat -A FG_OUTPUT -m owner --uid-owner fgscan -j RETURN
+fi
+if (( ! DIRECT )); then
+    iptables -t nat -A FG_OUTPUT -p tcp -j REDIRECT --to-ports "$REDSOCKS_PORT"
+    add_jump nat OUTPUT FG_OUTPUT
+fi
 log "OUTPUT تنظیم شد"
 
 # ============================================================
@@ -287,20 +326,30 @@ for iif in $LAN_IFS; do
     shopt -s nullglob
     for f in /opt/filtergate/clients/*; do
         cip=$(basename "$f")
-        iptables -A FG_FORWARD -s "$cip" -i "$iif" -j ACCEPT
+        # فقط IPv4 معتبر؛ نام فایل خراب نباید ساخت قواعد را متوقف کند
+        if [[ "$cip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            iptables -A FG_FORWARD -s "$cip" -i "$iif" -j ACCEPT || true
+        fi
     done
     shopt -u nullglob
 
-    iptables -A FG_FORWARD -i "$iif" -o "$WAN_IF" -m conntrack --ctstate NEW -j ACCEPT
+    # در حالت تونل، UDP کلاینت‌ها هرگز مستقیم از WAN بیرون نرود (نشت IP)
+    if (( ! DIRECT )) && [[ "${UDP_LEAK_BLOCK:-1}" == "1" ]]; then
+        iptables -A FG_FORWARD -i "$iif" -o "$WAN_IF" -p udp -j DROP
+    fi
+    iptables -A FG_FORWARD -i "$iif" -o "$WAN_IF" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
     iptables -A FG_FORWARD -i "$WAN_IF" -o "$iif" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
     if (( UDP_ACTIVE )); then
         iptables -A FG_FORWARD -i "$iif" -o "$TUN_NAME" -j ACCEPT
         iptables -A FG_FORWARD -i "$TUN_NAME" -o "$iif" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
     fi
+    # فقط ترافیک کلاینت‌های متصل به اینترفیس‌های FilterGate مسدود شود؛
+    # بسته‌های سایر VPNها/Bridgeها از این زنجیره عبور می‌کنند.
+    iptables -A FG_FORWARD -i "$iif" -j DROP
 done
-# به‌انتهای FORWARD اضافه می‌شود تا قواعد DROP سهمیه‌ی limits.py (که با -I بالا می‌روند) مقدم بمانند
+iptables -A FG_FORWARD -j RETURN
+# سیاست عمومی FORWARD دست‌نخورده می‌ماند.
 iptables -C FORWARD -j FG_FORWARD 2>/dev/null || iptables -A FORWARD -j FG_FORWARD
-iptables -P FORWARD DROP
 
 # ============================================================
 #  DNS: کلاینت → dnsmasq (53) → Xray dns-in (127.0.0.1:53053) → تونل → DNS_UPSTREAM_1
@@ -310,11 +359,6 @@ iptables -P FORWARD DROP
 mkdir -p /etc/dnsmasq.d
 # فقط همان فایل مشخص خودمان پاک می‌شود (قاعده دوباره‌نویسی dnsmasq)
 [[ -f /etc/dnsmasq.d/filtergate-stub.conf ]] && rm -f -- /etc/dnsmasq.d/filtergate-stub.conf
-
-for f in "$LOGDIR/dnsmasq.log" "$LOGDIR/redsocks.log"; do
-    touch "$f"
-    chmod 666 "$f"
-done
 
 # redsocks باید روی 0.0.0.0 گوش دهد، نه 127.0.0.1:
 # بسته‌های کلاینت‌های LAN با REDIRECT به IP کارت LAN (مثلاً 192.168.10.1:12345)
@@ -329,15 +373,6 @@ if [[ -f /etc/redsocks.conf ]]; then
     fi
 fi
 
-# لاگ‌های Xray باید هم برای root (سرویس هسته) و هم برای fgpanel
-# (تست کانفیگ پنل هنگام فعال‌سازی لینک) قابل نوشتن باشند.
-# این اسکریپت با root اجرا می‌شود (ExecStartPre سرویس هسته و sudo پنل).
-for f in "$LOGDIR/xray-access.log" "$LOGDIR/xray.log"; do
-    touch "$f" 2>/dev/null || true
-    chown root:fgpanel "$f" 2>/dev/null || true
-    chmod 664 "$f" 2>/dev/null || true
-done
-
 AP_IF_LINES=""
 if (( AP_ENABLED )); then
     AP_IF_LINES="interface=$AP_IF"
@@ -349,6 +384,14 @@ if (( AP_ENABLED )); then
 listen-address=$AP_IP"
 fi
 
+if (( DIRECT )); then
+    UPSTREAM_LINES="server=${DNS_UPSTREAM_1:-1.1.1.1}
+server=${DNS_UPSTREAM_2:-8.8.8.8}"
+else
+    UPSTREAM_LINES="server=127.0.0.1#$DNS_STUB_PORT"
+fi
+
+_dns_before=$(md5sum /etc/dnsmasq.d/filtergate.conf 2>/dev/null | awk '{print $1}' || true)
 cat > /etc/dnsmasq.d/filtergate.conf <<EOF
 # --- تولیدشده توسط FilterGate setup-net.sh؛ دستی ویرایش نکنید ---
 interface=$LAN_IF
@@ -357,7 +400,7 @@ $LISTEN_LINES
 bind-dynamic
 no-resolv
 no-hosts
-server=127.0.0.1#$DNS_STUB_PORT
+$UPSTREAM_LINES
 cache-size=2000
 log-queries
 log-facility=$LOGDIR/dnsmasq.log
@@ -368,7 +411,10 @@ EOF
 # (تب «کارت‌های شبکه» → DHCP Server). اینجا فقط اگر هیچ‌کدام نبود، یک
 # رنج پیش‌فرض می‌گذاریم تا کلاینت‌ها بدون تنظیم دستی IP بگیرند.
 # نکته: dhcp-range تکراری در دو فایل، dnsmasq را با خطا از کار می‌اندازد.
-if ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-lan.conf 2>/dev/null \
+# اگر پنل فایل‌های DHCP را ساخته باشد (حتی با DHCP خاموش)، دیگر رنج پیش‌فرض
+# اضافه نمی‌شود وگرنه خاموش‌کردن DHCP از پنل بی‌اثر می‌شد.
+if [[ ! -f /etc/dnsmasq.d/filtergate-lan.conf && ! -f /etc/dnsmasq.d/filtergate-ap.conf ]] \
+   && ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-lan.conf 2>/dev/null \
    && ! grep -qs '^dhcp-range=' /etc/dnsmasq.d/filtergate-ap.conf 2>/dev/null; then
     base="${LAN_IP%.*}"
     cat >> /etc/dnsmasq.d/filtergate.conf <<EOF
@@ -385,6 +431,11 @@ if ! dnsmasq --test >/dev/null 2>&1; then
     dnsmasq --test 2>&1 | sed 's/^/[setup-net]   /' || true
     log "اگر خطا مربوط به interface نیست، dhcp-range را چک کنید"
 fi
-systemctl restart dnsmasq || log "هشدار: dnsmasq ری‌استارت نشد (journalctl -u dnsmasq)"
+_dns_after=$(md5sum /etc/dnsmasq.d/filtergate.conf 2>/dev/null | awk '{print $1}' || true)
+if [[ "$_dns_before" != "$_dns_after" ]] || ! systemctl is-active --quiet dnsmasq; then
+    systemctl restart dnsmasq || log "هشدار: dnsmasq ری‌استارت نشد (journalctl -u dnsmasq)"
+else
+    log "کانفیگ dnsmasq تغییر نکرد؛ ری‌استارت لازم نیست"
+fi
 
 log "✅ همه قواعد آماده است"
