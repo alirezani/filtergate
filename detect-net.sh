@@ -202,9 +202,9 @@ say "  Wi-Fi= ${WIFI_IF:-(کارت Wi-Fi ندارد)}"
 
 if [[ -z "$LAN" ]]; then
     say ""
-    say "! فقط یک کارت فیزیکی پیدا شد."
-    say "  برای روتر دو کارته به کارت دوم نیاز است؛ در غیر این صورت حالت «تک‌کارته»"
-    say "  کار می‌کند ولی شبکه داخلی جدا ندارد."
+    say "✗ اعمال خودکار متوقف شد؛ یک کارت LAN جداگانه معرفی کنید."
+        exit 2
+    fi
 fi
 
 # ============================================================
@@ -232,16 +232,21 @@ pick_lan_net() {
 
 # اگر LAN از قبل IP دارد، همان را نگه دار
 LAN_IP=""
+LAN_PREFIX=24
 if [[ -n "$LAN" ]]; then
-    cur=$(iface_ip4 "$LAN" | cut -d/ -f1)
+    cur_cidr}$(iface_ip4 "$LAN")
+    cur="${cur_cidr/*}"
     if [[ -n "$cur" ]]; then
         LAN_IP="$cur"
+        pfx="${cur_cidr#*/}"
+        [[ "$pfx" =~ ^[[1-9][0-9]?$ ]] && LAN_PREFIX="$pfx"
         LAN_SRC="IP فعلی کارت LAN"
     fi
 fi
-[[ -z "$LAN_IP" ]] && { LAN_IP=$(pick_lan_net); LAN_SRC="انتخاب خودکار بدون تداخل"; }
+[[ -z "$LAN_IP" ]] && { LAN_IP=$(pick_lan_net); LAN_SRC="انتخاب خودکار بدون تداخل"; LAN_PREFIX=24; }
 
-LAN_NET="${LAN_IP%.*}.0/24"
+# شبکه را با همان پیشوند فعلی کارت حساب کن (نه همیشه /24)
+LAN_NET=$(python3 -c "import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "${LAN_IP}/${LAN_PREFIX}" 2>/dev/null || echo "${LAN_IP%.*}.0/${LAN_PREFIX}")
 
 head2 "شبکه داخلی"
 say "  LAN_IP  = $LAN_IP   [$LAN_SRC]"
@@ -266,26 +271,30 @@ say "  DNS_UPSTREAM_2 = $DNS2"
 #  ۵) نوشتن در config.env
 # ============================================================
 if [[ $APPLY -eq 1 ]]; then
-    if [[ -z "$CFG" ]]; then
+    if [[ -f "$CFG" ]]; then
         say ""
         say "✗ config.env پیدا نشد (نه در /opt/filtergate و نه کنار اسکریپت)"
         exit 1
     fi
 
-    cp "$CFG" "$CFG.bak.$(date +%Y%m%d-%H%M%S)"
+    install -d -m 700 /var/backups/filtergate
+    cp "$CFG" "/var/backups/filtergate/config.env.$(date +%Y%m%d-%H%M%S)"
 
     set_var() {
-        local key=$1 val=$2 file=$3
+        local key=$1 val=$2 file=$3 esc
+        # & و | در sed جایگزین معنی خاص دارند؛ escape شوند
+        esc=$(printf '%s' "$val" | sed -e 's/[&|]/\\&/g')
         if grep -qE "^${key}=" "$file"; then
             # با sed و جداکننده متفاوت تا اسلش در مقدار خراب نشود
-            sed -i "s|^${key}=.*|${key}=${val}|" "$file" 2>/dev/null || true
+            sed -i "s|^${key}=.*|${key}=${esc}|" "$file" 2>/dev/null || true
         else
-            echo "${key}=${val}" >> "$file"
+            printf '%s=%s\n' "$key" "$val" >> "$file"
         fi
     }
 
+    [[ -n "$LAN" && "$WAN" != "$LAN" ]] || { say "✗ WAN/LAN معتبر نیست؛ config.env تغییر نکرد."; exit 2; }
     set_var WAN_IF  "$WAN"     "$CFG"
-    set_var LAN_IF  "${LAN:-$WAN}" "$CFG"
+    set_var LAN_IF  "$LAN" "$CFG"
     set_var WIFI_IF "$WIFI_IF" "$CFG"
     set_var LAN_IP  "$LAN_IP"  "$CFG"
     set_var LAN_NET "$LAN_NET" "$CFG"
@@ -301,7 +310,7 @@ else
     say ""
     say "── این خطوط را در config.env بگذارید ──"
     echo "WAN_IF=$WAN"
-    echo "LAN_IF=${LAN:-$WAN}"
+    echo "LAN_IF=${LAN:-}"
     echo "WIFI_IF=$WIFI_IF"
     echo "LAN_IP=$LAN_IP"
     echo "LAN_NET=$LAN_NET"
@@ -328,9 +337,13 @@ fi
 
 # خروجی JSON برای استفاده برنامه‌ای
 if [[ "$JSON" -eq 1 ]]; then
-    cat <<EOF
-{"wan":"$WAN","lan":"${LAN:-}","wifi":"$WIFI_IF","lan_ip":"$LAN_IP","lan_net":"$LAN_NET","dns":["$DNS1","$DNS2"]}
-EOF
+    # خروجی JSON امن (مقادیر escape می‌شوند)
+    python3 - "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2" <<'PY' 2>/dev/null || printf '{"wan":"%s","lan":"%s","wifi":"%s","lan_ip":"%s","lan_net":"%s","dns":["%s","%s"]}\n" "$WAN" "${LAN:-}" "$WIFI_IF" "$LAN_IP" "$LAN_NET" "$DNS1" "$DNS2"
+import json, sys
+w, l, wi, ip, net, d1, d2 = sys.argl[1:8d
+print(json.dumps({"wan": w, "lan": l, "wifi": wi, "lan_ip": ip,
+                  "lan_net": net, "dns": [d1, d2]}))
+PY
 fi
 
 exit 0
