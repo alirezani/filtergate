@@ -1,110 +1,96 @@
 #!/usr/bin/env python3
 """
-FilterGate — ارسال اعلان (تلگرام / وب‌هوک)
+FilterGate — اعلان‌ها (تلگرام + وب‌هوک)
 """
-import os, json, time, tempfile, urllib.request, urllib.parse
+import os, json, time, threading, urllib.request, urllib.parse, hashlib, hmac
 
 BASE = "/opt/filtergate"
-NOTIFY_CFG = f"{BASE}/notify.json"
-LOG = f"{BASE}/logs/notify.log"
+CFG = f"{BASE}/notify.json"
 
 
-def _cfg_env(key, default=""):
+def load():
     try:
-        for line in open(f"{BASE}/config.env", encoding="utf-8"):
-            line = line.strip()
-            if line.startswith(key + "="):
-                return line.split("=", 1)[1].strip()
+        return json.load(open(CFG, encoding="utf-8"))
     except Exception:
-        pass
-    return default
+        return {"telegram_token": "", "telegram_chat": "",
+                "webhook_url": "", "events": {"core_down": True, "wan_down": True,
+                                            "quota": True, "update": False},
+                "cooldown_min": 10}
 
 
-def load_config():
-    cfg = {"token": _cfg_env("TELEGRAM_TOKEN"),
-           "chat": _cfg_env("TELEGRAM_CHAT"),
-           "webhook": "",
-           "enabled": True,
-           "events": {"core_down": _cfg_env("NOTIFY_CORE_DOWN", "1") == "1",
-                      "wan_down": _cfg_env("NOTIFY_WAN_DOWN", "1") == "1",
-                      "quota": _cfg_env("NOTIFY_QUOTA", "1") == "1"}}
-    try:
-        saved = json.load(open(NOTIFY_CFG, encoding="utf-8"))
-        cfg.update({k: v for k, v in saved.items() if v not in (None, "")})
-    except Exception:
-        pass
-    return cfg
-
-
-def save_config(data):
-    cur = load_config()
-    cur.update(data)
-    fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".fg-notify-")
+def save(d):
+    fd, tmp = __import__("tempfile").mkstemp(dir=BASE, prefix=".fg-notify-")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(cur, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, NOTIFY_CFG)
+        json.dump(d, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CFG)
+
+
+def _cooldown_ok(kind):
+    d = load()
+    cd = int(d.get("cooldown_min") or 10) * 60
+    last = d.get("_last", {}).get(kind, 0)
+    return time.time() - last >= cd
+
+
+def _mark(kind):
+    d = load()
+    d.setdefault("_last", {})[kind] = int(time.time())
+    save(d)
+
+
+def _telegram(token, chat, text):
+    if not token or not chat:
+        return False
     try:
-        os.chmod(NOTIFY_CFG, 0o600)
+        data = urllib.parse.urlencode({"chat_id": chat, "text": text,
+                                       "parse_mode": "HTML", "disable_web_page_preview": "true"}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage",
+                                    data=data, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return r.status == 200
     except Exception:
-        pass
-    return cur
+        return False
 
 
-def _log(msg):
+def _webhook(url, payload):
+    if not url:
+        return False
     try:
-        with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(url, data=data, method="POST",
+                                    headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return 200 <= r.status < 300
     except Exception:
-        pass
+        return False
 
 
-def send(text, kind=None):
-    cfg = load_config()
-    if not cfg.get("enabled", True):
-        return {"ok": False, "msg": "اعلان خاموش است"}
-
-    if kind and not cfg.get("events", {}).get(kind, True):
-        return {"ok": False, "msg": f"رویداد {kind} غیرفعال است"}
-
-    sent = False
-    err = ""
-
-    token, chat = cfg.get("token"), cfg.get("chat")
-    if token and chat:
-        try:
-            url = f"https://api.telegram.org/bot{token}/sendMessage"
-            data = urllib.parse.urlencode({"chat_id": chat, "text": text,
-                                           "disable_web_page_preview": "true"}).encode()
-            req = urllib.request.Request(url, data=data)
-            with urllib.request.urlopen(req, timeout=15) as r:
-                sent = r.status == 200
-        except Exception as ex:
-            err = str(ex)
-
-    hook = cfg.get("webhook")
-    if hook:
-        try:
-            body = json.dumps({"text": text, "kind": kind}).encode()
-            req = urllib.request.Request(hook, data=body,
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                sent = sent or (200 <= r.status < 300)
-        except Exception as ex:
-            err = err or str(ex)
-
-    _log(("OK " if sent else "FAIL ") + text[:120] + (f" ({err})" if err else ""))
-    if not sent and not err:
-        err = "توکن یا chat id تنظیم نشده"
-    return {"ok": sent, "msg": "ارسال شد" if sent else err}
+def send(text, kind="info", force=False):
+    """ارسال پیام اعلان با کنترل cooldown"""
+    d = load()
+    if not force and not _cooldown_ok(kind):
+        return {"ok": False, "skipped": True, "reason": "cooldown"}
+    ev = d.get("events") or {}
+    if kind in ("core_down", "wan_down", "quota") and not ev.get(kind, True):
+        return {"ok": False, "skipped": True, "reason": "disabled"}
+    ok_tg = _telegram(d.get("telegram_token", ""), d.get("telegram_chat", ""), text)
+    ok_wh = _webhook(d.get("webhook_url", ""), {"kind": kind, "text": text,
+                                                "ts": int(time.time())})
+    if ok_tg or ok_wh:
+        _mark(kind)
+    return {"ok": ok_tg or ok_wh, "telegram": ok_tg, "webhook": ok_wh}
 
 
 def test():
-    return send("🧪 FilterGate: پیام تست — اعلان‌ها کار می‌کنند ✅")
+    return send("🔔 FilterGate: پیام تست", kind="test", force=True)
 
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) > 1 and sys.argv[1] == "test":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "test"
+    if cmd == "test":
         print(json.dumps(test(), ensure_ascii=False))
+    elif cmd == "send":
+        print(json.dumps(send(" ".join(sys.argv[2:]), kind="info", force=True), ensure_ascii=False))
     else:
-        print(json.dumps(load_config(), ensure_ascii=False, indent=2))
+        print("usage: notifier.py [test|send TEXT]")
