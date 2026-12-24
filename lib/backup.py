@@ -97,7 +97,7 @@ def list_backups():
 
 
 def _prune():
-     keep= int(_cfg("BACKUP_KEEP", "14") or 14)
+    keep = int(_cfg("BACKUP_KEEP", "14") or 14)
     files = sorted(glob.glob(f"{BACKUP_DIR}/*.zip") + glob.glob(f"{BACKUP_DIR}/*.tar.gz"),
                    key=os.path.getmtime, reverse=True)
     for old in files[keep:]:
@@ -128,7 +128,26 @@ def restore(name):
             xr = subprocess.run(["tar", "xzf", path, "-C", tmp], capture_output=True, timeout=120)
         if xr.returncode != 0:
             return {"ok": False,
-                    "msg": "آرشیو قابل استخراج نیست: " + (xr.stderr or b"").decode("utf-8", "ignore")]e�w��~9r��˭N���Z���w*ڝ:+y�m��y�m��h��n�'j&q�q�L�zWl��.��߱�z�              try:
+                    "msg": "آرشیو قابل استخراج نیست: " + (xr.stderr or b"").decode("utf-8", "ignore")[:200]}
+        # محتوای آرشیو بررسی شود: بدون symlink و بدون مسیر خارج از پوشه موقت
+        real_tmp = os.path.realpath(tmp)
+        for root, dirs, files in os.walk(tmp):
+            for nm in dirs + files:
+                fp = os.path.join(root, nm)
+                if os.path.islink(fp) or not os.path.realpath(fp).startswith(real_tmp + os.sep):
+                    return {"ok": False, "msg": "آرشیو شامل فایل/مسیر ناامن است؛ بازگردانی انجام نشد"}
+
+        restored = []
+        for f in FILES:
+            if f == "config.env":
+                continue    # توسط root خوانده می‌شود؛ از پنل بازگردانی نمی‌شود
+            src = os.path.join(tmp, f)
+            if os.path.exists(src):
+                dst = os.path.join(BASE, f)
+                fd, tp = tempfile.mkstemp(dir=BASE, prefix=".fg-restore-")
+                os.close(fd)
+                shutil.copyfile(src, tp)
+                try:
                     os.chmod(tp, 0o600 if f in ("panel_secret", "panel_auth.json", "vpn.json",
                                                 "ddns.json", "warp_keys.json", "notify.json",
                                                 "links.json", "subscriptions.json") else 0o644)

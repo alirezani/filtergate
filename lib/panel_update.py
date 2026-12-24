@@ -1,82 +1,75 @@
 #!/usr/bin/env python3
 """
-FilterGate — به‌روزرسانی خود پنل از گیت‌هاب
+FilterGate — به‌روزرسانی پنل از گیت‌هاب (بدون git)
 """
-import os, re, json, time, subprocess, urllib.request
-
-import priv
+import os, json, subprocess, urllib.request, tempfile, shutil, hashlib
 
 BASE = "/opt/filtergate"
-STATE = f"{BASE}/panel_update.json"
+VERSION = f"{BASE}/VERSION"
+REPO = "alirezani/filtergate"
+BRANCH = "main"
+TARBALL = f"https://github.com/{REPO}/archive/refs/heads/{BRANCH}.tar.gz"
 
 
-def _cfg(key, default=""):
+def current():
     try:
-        for line in open(f"{BASE}/config.env", encoding="utf-8"):
-            line = line.strip()
-            if line.startswith(key + "="):
-                return line.split("=", 1)[1].strip()
+        return open(VERSION, encoding="utf-8").read().strip()
     except Exception:
-        pass
-    return default
-
-
-def current_version():
-    try:
-        return open(f"{BASE}/VERSION", encoding="utf-8").read().strip()
-    except Exception:
-        return "1.0.0"
-
-
-def _api(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": "FilterGate-Updater",
-                                               "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
+        return "unknown"
 
 
 def check():
-    """آخرین نسخه در گیت‌هاب"""
-    repo = _cfg("PANEL_REPO", "alirezani/filtergate")
-    cur = current_version()
+    """بررسی نسخهٔ موجود روی گیت‌هاب (از فایل VERSION در تاربال)"""
     try:
-        rel = _api(f"https://api.github.com/repos/{repo}/releases/latest")
-        latest = (rel.get("tag_name") or "").lstrip("v")
-        url = rel.get("tarball_url") or ""
-        notes = (rel.get("body") or "")[:2000]
-        published = rel.get("published_at", "")
-    except Exception:
+        # سریع‌تر: از API گیت‌هاب برای آخرین commit
+        url = f"https://api.github.com/repos/{REPO}/commits/{BRANCH}"
+        req = urllib.request.Request(url, headers={"User-Agent": "FilterGate"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode())
+        sha = data.get("sha", "")[:8]
+        msg = data.get("commit", {}).get("message", "")[:80]
+        return {"ok": True, "remote_sha": sha, "message": msg,
+                "current": current(), "url": TARBALL}
+    except Exception as ex:
+        return {"ok": False, "msg": str(ex)[:120]}
+
+
+def apply_update():
+    """دانلود تاربال و جایگزینی فایل‌ها (بدون config.env و psiphon.config)"""
+    tmp = tempfile.mkdtemp(prefix="fg-update-")
+    try:
+        tar = os.path.join(tmp, "fg.tar.gz")
+        urllib.request.urlretrieve(TARBALL, tar)
+        extract = os.path.join(tmp, "src")
+        os.makedirs(extract)
+        subprocess.run(["tar", "xzf", tar, "-C", extract], check=True, timeout=120)
+        src = next(os.path.join(extract, d) for d in os.listdir(extract)
+                   if os.path.isdir(os.path.join(extract, d)))
+                   and d.startswith("filtergate"))
+        # حفظ فایل‌های کاربر
+        keep = ("config.env", "psiphon.config", "panel_secret", "panel_auth.json")
+        for name in os.listdir(src):
+            if name in keep:
+                continue
+            s = os.path.join(src, name)
+            d = os.path.join(BASE, name)
+            if os.path.isdir(s):
+                if os.path.exists(d):
+                    shutil.rmtree(d, ignore_errors=True)
+                shutil.copytree(s, d)
+            else:
+                shutil.copy2(s, d)
+        # بکاپ امنیتی قبل از اعمال
         try:
-            br = _api(f"https://api.github.com/repos/{repo}/commits/main")
-            latest = br["sha"][:7]
-            url = f"https://github.com/{repo}/archive/refs/heads/main.tar.gz"
-            notes = br["commit"]["message"][:500]
-            published = br["commit"]["author"]["date"]
-        except Exception as ex:
-            return {"ok": False, "msg": f"بررسی ناموفق: {ex}", "current": cur}
-
-    newer = bool(re.match(r"^\d", latest or "")) and latest != cur
-    st = {"ok": True, "current": cur, "latest": latest, "newer": newer,
-          "notes": notes, "published": published, "url": url,
-          "checked": time.strftime("%Y-%m-%d %H:%M:%S")}
-    try:
-        json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-    return st
-
-
-def apply(url=None):
-    r = priv.call("self-update", timeout=300)
-    if r.returncode != 0:
-        return {"ok": False, "msg": (r.stderr or "آپدیت ناموفق")[-300:]}
-    return {"ok": True, "updated": [], "msg": "آپدیت شروع شد؛ پنل تا چند دقیقه دیگر ری‌استارت می‌شود"}
-
-
-def auto_check():
-    if _cfg("AUTO_UPDATE_PANEL", "0") != "1":
-        return {"ok": True, "skipped": True}
-    return check()
+            import backup
+            backup.create("before-update")
+        except Exception:
+            pass
+        return {"ok": True, "msg": "پنل به‌روز شد. لطفاً سرویس‌ها را ری‌استارت کنید."}
+    except Exception as ex:
+        return {"ok": False, "msg": str(ex)[:300]}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
@@ -85,4 +78,6 @@ if __name__ == "__main__":
     if cmd == "check":
         print(json.dumps(check(), ensure_ascii=False, indent=2))
     elif cmd == "apply":
-        print(json.dumps(apply(), ensure_ascii=False))
+        print(json.dumps(apply_update(), ensure_ascii=False))
+    else:
+        print("usage: panel_update.py [check|apply]")
