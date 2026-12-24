@@ -3,9 +3,10 @@
 #  FilterGate - مدیریت کارت‌های شبکه، Wi-Fi و اکسس‌پوینت
 #  مسیر: /opt/filtergate/lib/net_manager.py
 # ============================================================
-import os, re, json, subprocess, time, ipaddress
+import os, re, json, subprocess, time, ipaddress, tempfile
 
-BASE    = "/opt/filtergate"
+import priv
+BASE = "/opt/filtergate"
 NETCFG  = f"{BASE}/network.json"
 WIFICFG = f"{BASE}/wifi.json"
 LOG     = f"{BASE}/logs/net.log"
@@ -20,7 +21,7 @@ def run(cmd, timeout=15, sudo=False):
     if isinstance(cmd, str):
         cmd = cmd.split()
     if sudo:
-        cmd = ["sudo", "-n"] + cmd
+        cmd = priv.wrap(cmd)
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except Exception as ex:
@@ -33,8 +34,8 @@ def read_json(path, default):
         return default
 
 def write_json(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or BASE, prefix=".fg-json-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     os.replace(tmp, path)
 
@@ -85,7 +86,6 @@ def _carrier(name):
     """آیا کابل وصل است؟ (carrier=1)"""
     return _read(f"/sys/class/net/{name}/carrier", "") == "1"
 
-
 def _driver(name):
     """درایور کارت (برای تشخیص کارت جدید/تغییر سخت‌افزار)"""
     try:
@@ -93,7 +93,6 @@ def _driver(name):
         return os.path.basename(link) if link and link != "/" else ""
     except Exception:
         return ""
-
 
 def _extras(name):
     """اطلاعات تکمیلی کارت: MTU، درایور، کابل، سرعت، duplex، آمار خطا"""
@@ -113,7 +112,6 @@ def _extras(name):
        os.path.isdir(f"/sys/class/net/{name}/phy80211"):
         out["wireless"] = True
     return out
-
 
 def interface_changes():
     """مقایسه کارت‌های فعلی با آخرین وضعیت ذخیره‌شده.
@@ -139,7 +137,6 @@ def interface_changes():
     return {"added": added, "removed": removed, "changed": changed,
             "checked": prev.get("checked", 0), "now": len(cur_map)}
 
-
 def save_interface_state():
     cur = list_interfaces()
     data = {"interfaces": {i["name"]: {"mac": i.get("mac", ""), "type": i.get("type", ""),
@@ -148,7 +145,6 @@ def save_interface_state():
             "checked": int(time.time())}
     write_json(NETIF_STATE, data)
     return data
-
 
 def detect_and_assign(write_cfg=True):
     """کارت‌های شبکه را خودکار تشخیص می‌دهد و WAN/LAN/Wi-Fi را در config.env می‌نویسد.
@@ -162,7 +158,6 @@ def detect_and_assign(write_cfg=True):
                    else ((r.stderr or r.stdout or "خطا")[-300:]),
             "changes": changes,
             "output": ((r.stdout or "") + (r.stderr or ""))[-800:]}
-
 
 def list_interfaces():
     """
@@ -268,9 +263,8 @@ def load_network():
                           "gateway": "", "dns": "", "domain": "filtergate.lan",
                           "reserved": {}},
                  "dns": ["", ""]},
-        "wifi_dhcp": {"enabled": True, "start": "192.168.10.100",
-                      "end": "192.168.10.200", "lease": "12h",
-                      "gateway": "", "dns": "", "domain": "filtergate.lan",
+                "wifi_dhcp": {"enabled": True, "start": "192.168.20.100",
+                      "end": "192.168.20.200", "lease": "12h", "gateway": "", "dns": "", "domain": "filtergate.lan",
                       "reserved": {}},
     })
 
@@ -291,9 +285,20 @@ def set_alias(ifname, alias):
 def set_role(ifname, role):
     if role not in ("wan", "lan", "wifi", "none"):
         return {"ok": False, "msg": "نقش نامعتبر"}
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", ifname or "") or ifname.startswith("-"):
+        return {"ok": False, "msg": "نام کارت نامعتبر"}
     cfg = load_network()
+    old_role = cfg["roles"].get(ifname)
     cfg["roles"][ifname] = role
     save_network(cfg)
+    # config.env مال root است؛ نقش باید آنجا هم ثبت شود وگرنه setup-net اثری نمی‌بیند
+    if role in ("wan", "lan", "wifi"):
+        r = priv.call("set-if", role, ifname, timeout=20)
+        if r.returncode != 0:
+            return {"ok": False, "msg": (r.stderr or "ثبت نقش در config.env ناموفق").strip()[:200]}
+        # اگر این کارت قبلاً نقش دیگری داشت، کلید قدیمی را هم به‌روز کن
+        if old_role in ("wan", "lan") and old_role != role:
+            priv.call("set-if", old_role, ifname, timeout=20)
     return {"ok": True, "ifname": ifname, "role": role}
 
 def set_ip(ifname, mode, ip="", netmask="24", gw="", dns=None, auto_dns=True):
@@ -326,10 +331,15 @@ def set_ip(ifname, mode, ip="", netmask="24", gw="", dns=None, auto_dns=True):
         run(["ip", "route", "replace", "default", "via", gw, "dev", ifname], sudo=True)
 
     if dns and not auto_dns:
-        dns = [d for d in dns if d]
+        clean = []
+        for d in dns:
+            try:
+                clean.append(str(ipaddress.ip_address(str(d).strip())))
+            except Exception:
+                return {"ok": False, "msg": f"آدرس DNS نامعتبر: {d}"}
         _write_root_file("/etc/resolv.conf",
                          "# managed by FilterGate\n" +
-                         "".join(f"nameserver {d}\n" for d in dns))
+                         "".join(f"nameserver {d}\n" for d in clean))
 
     ok = r1.returncode == 0
     log(f"static {ifname} {ip}/{netmask} gw={gw} dns={dns}")
@@ -339,6 +349,13 @@ def apply_dns(dns, ifname=""):
     dns = [d for d in (dns or []) if d]
     if not dns:
         return {"ok": False, "msg": "DNS لازم است"}
+    clean = []
+    for d in dns:
+        try:
+            clean.append(str(ipaddress.ip_address(str(d).strip())))
+        except Exception:
+            return {"ok": False, "msg": f"آدرس DNS نامعتبر: {d}"}
+    dns = clean
     ok, err = _write_root_file("/etc/resolv.conf",
                                "# managed by FilterGate\n" +
                                "".join(f"nameserver {d}\n" for d in dns))
@@ -421,7 +438,6 @@ def list_wifi_networks(ifname=""):
             return []
         ifname = w[0]["name"]
     run(["ip", "link", "set", ifname, "up"], sudo=True)
-    run(["iw", ifname, "scan"], timeout=25, sudo=True)
     r = run(["iw", ifname, "scan"], timeout=25, sudo=True)
     nets, cur = [], {}
     for line in r.stdout.splitlines():
@@ -496,19 +512,27 @@ def generate_hostapd_conf():
     """ساخت hostapd.conf از تنظیمات پنل"""
     w = load_wifi()
     ap = w.get("ap", {})
-    ssid = ap.get("ssid") or "FilterGate"
-    psk  = ap.get("password") or ""
+    # خط جدید/بازگشت خط در مقدارها می‌تواند خط کانفیگ اضافه تزریق کند
+    clean = lambda v, d="", n=64: (str(v if v is not None else d).replace("\n", " ").replace("\r", " ").strip()[:n] or d)
+    ssid = clean(ap.get("ssid"), "FilterGate", 32)
+
+    psk  = clean(ap.get("password"), "", 63)
     iface = ap.get("iface") or ""
     if not iface:
         wifi = interfaces_by_type()["wifi"]
         iface = wifi[0]["name"] if wifi else "wlan0"
 
     hw = ap.get("hw_mode", "g")
+    if hw not in ("a", "g"):
+        hw = "g"
     if ap.get("band") == "5":
         hw = "a"
-    ch = ap.get("channel", "auto")
-    if ch in ("auto", "", None):
+    ch = str(ap.get("channel", "auto") or "auto").strip()
+    if ch in ("auto", "") or not ch.isdigit():
         ch = "6" if hw == "g" else "36"
+    country = clean(ap.get("country"), "IR", 2).upper()
+    if len(country) != 2 or not country.isalpha():
+        country = "IR"
 
     lines = [
         f"interface={iface}",
@@ -516,7 +540,7 @@ def generate_hostapd_conf():
         f"ssid={ssid}",
         f"hw_mode={hw}",
         f"channel={ch}",
-        f"country_code={ap.get('country', 'IR')}",
+        f"country_code={country}",
         "ieee80211d=1",
         "wmm_enabled=1",
         f"max_num_sta={ap.get('max_clients', 32)}",
@@ -533,7 +557,7 @@ def generate_hostapd_conf():
     if ap.get("isolate_clients"):
         lines += ["ap_isolate=1"]
 
-    if psk and len(psk) >= 8:
+    if psk and 8 <= len(psk) <= 63:
         lines += [
             "wpa=2",
             "wpa_key_mgmt=WPA-PSK",
@@ -653,14 +677,12 @@ def _lease_ok(v):
         return v
     return "12h"
 
-
 def _ip_in_subnet(ip, lan_ip, prefix):
     try:
         net = ipaddress.ip_network(f"{lan_ip}/{prefix}", strict=False)
         return ipaddress.ip_address(ip) in net
     except Exception:
         return False
-
 
 def _mask_to_prefix(netmask, default=24):
     """«255.255.255.0» یا «24» → 24"""
@@ -674,7 +696,6 @@ def _mask_to_prefix(netmask, default=24):
     except Exception:
         return default
 
-
 def dhcp_status():
     """وضعیت DHCP سرور برای LAN و Wi-Fi"""
     cfg = load_network()
@@ -684,6 +705,7 @@ def dhcp_status():
     prefix = _mask_to_prefix(prefix)
     lan_dhcp = lan.get("dhcp") or {}
     wifi_dhcp = cfg.get("wifi_dhcp") or {}
+    ap_ip = _cfg("AP_IP", "") or "192.168.20.1"
     # آیا dnsmasq بالاست؟
     r = run(["systemctl", "is-active", "dnsmasq"], timeout=8)
     dns_active = r.stdout.strip() == "active"
@@ -714,8 +736,8 @@ def dhcp_status():
                  "enabled": bool(wifi_dhcp.get("enabled")),
                  "start": wifi_dhcp.get("start", ""), "end": wifi_dhcp.get("end", ""),
                  "lease": wifi_dhcp.get("lease", "12h"),
-                 "gateway": wifi_dhcp.get("gateway") or lan_ip,
-                 "dns": wifi_dhcp.get("dns") or lan_ip,
+                 "gateway": wifi_dhcp.get("gateway") or ap_ip,
+                 "dns": wifi_dhcp.get("dns") or ap_ip,
                  "domain": wifi_dhcp.get("domain", "filtergate.lan"),
                  "reserved": wifi_dhcp.get("reserved") or {},
                  "applied": "dhcp-range" in ap_conf},
@@ -723,7 +745,6 @@ def dhcp_status():
         "leases": leases,
         "lease_count": len(leases),
     }
-
 
 def _dhcp_conf_lines(block, lan_ip, domain):
     """خطوط dhcp-range/dhcp-option برای یک بخش"""
@@ -749,7 +770,6 @@ def _dhcp_conf_lines(block, lan_ip, domain):
             out.append(f"dhcp-host={mac},{ip}")
     out.append("dhcp-authoritative")
     return out
-
 
 def apply_dhcp(target="both"):
     """نوشتن کانفیگ dnsmasq برای DHCP سرور LAN/Wi-Fi و ری‌استارت آن"""
@@ -779,7 +799,7 @@ def apply_dhcp(target="both"):
     if target in ("both", "wifi"):
         ap_if = (_read(AP_IFACE_FILE, "") or "").strip()
         # درگاه ساب‌نت جدا‌ی اکسس‌پوینت (192.168.20.1) نه درگاه LAN
-        ap_ip = _cfg("AP_IP", "") or lan_ip
+        ap_ip = _cfg("AP_IP", "") or "192.168.20.1"
         lines = ["# --- تولیدشده توسط FilterGate (اکسس‌پوینت) ---"]
         if ap_if:
             lines.append(f"interface={ap_if}")
@@ -809,7 +829,6 @@ def apply_dhcp(target="both"):
     return {"ok": True, "msg": "DHCP سرور اعمال شد",
             "test": test_out[-300:], "status": dhcp_status()}
 
-
 def save_dhcp(target, data):
     """ذخیره تنظیمات DHCP (از پنل) و اعمال"""
     if target not in ("lan", "wifi", "both"):
@@ -836,9 +855,22 @@ def save_dhcp(target, data):
             return {"ok": False, "msg": "شروع/پایان رنج معتبر نیست"}
         if ipaddress.ip_address(block["start"]) > ipaddress.ip_address(block["end"]):
             return {"ok": False, "msg": "شروع رنج باید کوچک‌تر از پایان باشد"}
-        if not _ip_in_subnet(block["start"], lan_ip, lan.get("netmask", "24")) or \
-           not _ip_in_subnet(block["end"], lan_ip, lan.get("netmask", "24")):
-            return {"ok": False, "msg": f"رنج باید در شبکه {lan_ip} باشد"}
+        lan_nm = lan.get("netmask", "24")
+        ap_ip = _cfg("AP_IP", "192.168.20.1")
+        ap_net = _cfg("AP_NET", "192.168.20.0/24")
+        ap_nm = ap_net.split("/")[-1] if "/" in ap_net else "24"
+        def _in(ip, gw, mask):
+            return _ip_in_subnet(ip, gw, mask)
+        in_lan = _in(block["start"], lan_ip, lan_nm) and _in(block["end"], lan_ip, lan_nm)
+        in_ap = _in(block["start"], ap_ip, ap_nm) and _in(block["end"], ap_ip, ap_nm)
+        if target == "wifi":
+            if not in_ap:
+                return {"ok": False, "msg": f"رنج وای‌فای باید در شبکه {ap_ip}/{ap_nm} باشد"}
+        elif target == "lan":
+            if not in_lan:
+                return {"ok": False, "msg": f"رنج باید در شبکه {lan_ip}/{lan_nm} باشد"}
+        elif not (in_lan or in_ap):
+            return {"ok": False, "msg": f"رنج باید در شبکه {lan_ip} یا {ap_ip} باشد"}
     for d in (block["gateway"], block["dns"]):
         if d:
             try:
@@ -852,39 +884,41 @@ def save_dhcp(target, data):
     save_network(cfg)
     return apply_dhcp(target)
 
-
 def _write_root_file(path, content, tmp_name=""):
     """نوشتن فایل سیستمی که پنل (کاربر fgpanel) اجازه‌ی نوشتنش را ندارد.
     روش: نوشتن در پوشه‌ی خودمان و بعد sudo cp (مورد مجاز در sudoers).
     tmp_name: نام فایل موقت اگر با الگوی .tmp-<basename> یکی نباشد (مثل hostapd)."""
-    tmp = f"{BASE}/{tmp_name}" if tmp_name else f"{BASE}/.tmp-{os.path.basename(path)}"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-    except Exception as ex:
-        return False, f"نوشتن موقت ناموفق: {ex}"
-    r = run(["cp", tmp, path], sudo=True)
-    try:
-        os.unlink(tmp)
-    except Exception:
-        pass
+    target = {
+        "/etc/hostapd/filtergate.conf": "hostapd",
+        "/etc/default/hostapd": "hostapd-default",
+        "/etc/dnsmasq.d/filtergate.conf": "dnsmasq-main",
+        "/etc/dnsmasq.d/filtergate-lan.conf": "dnsmasq-lan",
+        "/etc/dnsmasq.d/filtergate-ap.conf": "dnsmasq-ap",
+        "/etc/resolv.conf": "resolv",
+    }.get(path)
+    if not target:
+        return False, "مسیر مجاز نیست"
+    r = priv.call("write", target, input=content, timeout=30)
     if r.returncode != 0:
-        return False, (r.stderr or "").strip()[:200] or "cp ناموفق"
+        return False, (r.stderr or "").strip()[:200] or "نوشتن ناموفق"
     return True, ""
 
-
 def _ensure_lan_ip(iface):
-    """اگر کارت اکسس‌پوینت همان کارت LAN نباشد، به آن هم IP درگاه می‌دهیم
-    تا کلاینت‌های وای‌فای بتوانند DHCP/DNS بگیرند و ترافیکشان از پروکسی برود."""
-    lan = load_network().get("lan", {})
-    ip = lan.get("ip") or "192.168.10.1"
-    prefix = _mask_to_prefix(lan.get("netmask") or lan.get("prefix") or "24")
+    """کارت اکسس‌پوینت IP درگاه خودش را در ساب‌نت جدا (AP_IP/AP_NET) می‌گیرد.
+    اگر نسخه‌ی قدیمی IP کارت LAN را روی آن گذاشته باشد، حذف می‌شود."""
+    ap_ip = _cfg("AP_IP", "192.168.20.1")
+    ap_net = _cfg("AP_NET", "192.168.20.0/24")
+    ap_pfx = ap_net.split("/")[-1] if "/" in ap_net else "24"
     try:
-        run(["ip", "addr", "replace", f"{ip}/{prefix}", "dev", iface], sudo=True)
+        lan = load_network().get("lan", {})
+        lan_ip = lan.get("ip") or _cfg("LAN_IP", "192.168.10.1")
+        lan_pfx = _mask_to_prefix(lan.get("netmask") or "24")
+        if lan_ip and lan_ip != ap_ip:
+            run(["ip", "addr", "del", f"{lan_ip}/{lan_pfx}", "dev", iface], sudo=True)
+        run(["ip", "addr", "replace", f"{ap_ip}/{ap_pfx}", "dev", iface], sudo=True)
         run(["ip", "link", "set", iface, "up"], sudo=True)
     except Exception:
         pass
-
 
 def apply_ap():
     """نوشتن hostapd.conf و ری‌استارت سرویس اکسس‌پوینت"""
@@ -906,7 +940,15 @@ def apply_ap():
     except Exception:
         pass
 
-    lan_if = load_network().get("lan", {}).get("iface", "")
+    # unmask hostapd و drop-in را روی نصب‌های موجود هم تضمین کن
+    rp = priv.call("ap-prep", timeout=40)
+    if rp.returncode != 0:
+        log(f"ap-prep failed: {(rp.stderr or '').strip()[:160]}")
+
+    cfg_net = load_network()
+    lan_if = _cfg("LAN_IF", "")
+    if not lan_if:
+        lan_if = next((k for k, v in (cfg_net.get("roles") or {}).items() if v == "lan"), "")
     if iface != lan_if:
         _ensure_lan_ip(iface)
 
@@ -930,6 +972,11 @@ def apply_ap():
 
 def stop_ap():
     r = run(["systemctl", "stop", "hostapd"], timeout=20, sudo=True)
+    try:
+        if os.path.exists(AP_IFACE_FILE):
+            os.remove(AP_IFACE_FILE)
+    except Exception:
+        pass
     return {"ok": r.returncode == 0, "msg": "متوقف شد"}
 
 # ============================================================
