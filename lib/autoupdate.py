@@ -59,9 +59,13 @@ def main():
         log(f"✗ ری‌استارت سرویس ناموفق: {out}")
 
     # ری‌استارت redsocks تا اتصال‌ها تازه شوند
-    subprocess.run(["systemctl", "restart", "redsocks"],
-                   capture_output=True, text=True, timeout=60)
-    log("✓ redsocks ری‌استارت شد")
+    try:
+        rr = subprocess.run(["systemctl", "restart", "redsocks"],
+                            capture_output=True, text=True, timeout=60)
+        log("✓ redsocks ری‌استارت شد" if rr.returncode == 0
+            else f"✗ ری‌استارت redsocks ناموفق: {(rr.stderr or rr.stdout).strip()[:120]}")
+    except Exception as ex:
+        log(f"✗ ری‌استارت redsocks ناموفق: {ex}")
     return 0
 
 

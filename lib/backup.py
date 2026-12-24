@@ -2,7 +2,7 @@
 """
 FilterGate — بکاپ و بازگردانی
 """
-import os, json, time, shutil, subprocess, glob
+import os, json, time, shutil, subprocess, glob, tempfile
 
 BASE = "/opt/filtergate"
 BACKUP_DIR = f"{BASE}/backups"
@@ -12,6 +12,7 @@ FILES = [
     "links.json", "subscriptions.json", "active_outbound.json", "psiphon_edges.json",
     "vpn.json", "warp_keys.json", "panel_auth.json", "panel_secret",
     "bypass.json", "notify.json", "client_limits.json", "fallback_state.json",
+    "ddns.json",
 ]
 
 
@@ -32,6 +33,11 @@ def create(note=""):
     ts = time.strftime("%Y%m%d-%H%M%S")
     name = f"filtergate-{ts}.zip"
     path = os.path.join(BACKUP_DIR, name)
+    seq = 1
+    while os.path.exists(path):
+        name = f"filtergate-{ts}-{seq}.zip"
+        path = os.path.join(BACKUP_DIR, name)
+        seq += 1
 
     # پوشه موقت داخل BASE (نه /tmp) تا روی سیستم‌های بدون /tmp قابل نوشتن هم کار کند
     tmp = os.path.join(BASE, f".bk-{ts}")
@@ -56,8 +62,10 @@ def create(note=""):
         if r.returncode != 0:
             # جایگزین: tar.gz
             path = path[:-4] + ".tar.gz"
-            subprocess.run(["tar", "czf", path, "-C", tmp, "."],
-                           capture_output=True, timeout=120)
+            r2 = subprocess.run(["tar", "czf", path, "-C", tmp, "."],
+                                capture_output=True, timeout=120)
+            if r2.returncode != 0:
+                raise RuntimeError("ساخت بکاپ (zip/tar) ناموفق بود")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -115,16 +123,37 @@ def restore(name):
     os.makedirs(tmp, exist_ok=True)
     try:
         if name.endswith(".zip"):
-            subprocess.run(["unzip", "-qo", path, "-d", tmp], capture_output=True, timeout=120)
+            xr = subprocess.run(["unzip", "-qo", path, "-d", tmp], capture_output=True, timeout=120)
         else:
-            subprocess.run(["tar", "xzf", path, "-C", tmp], capture_output=True, timeout=120)
+            xr = subprocess.run(["tar", "xzf", path, "-C", tmp], capture_output=True, timeout=120)
+        if xr.returncode != 0:
+            return {"ok": False,
+                    "msg": "آرشیو قابل استخراج نیست: " + (xr.stderr or b"").decode("utf-8", "ignore")[:200]}
+        # محتوای آرشیو بررسی شود: بدون symlink و بدون مسیر خارج از پوشه موقت
+        real_tmp = os.path.realpath(tmp)
+        for root, dirs, files in os.walk(tmp):
+            for nm in dirs + files:
+                fp = os.path.join(root, nm)
+                if os.path.islink(fp) or not os.path.realpath(fp).startswith(real_tmp + os.sep):
+                    return {"ok": False, "msg": "آرشیو شامل فایل/مسیر ناامن است؛ بازگردانی انجام نشد"}
 
         restored = []
         for f in FILES:
+            if f == "config.env":
+                continue    # توسط root خوانده می‌شود؛ از پنل بازگردانی نمی‌شود
             src = os.path.join(tmp, f)
             if os.path.exists(src):
                 dst = os.path.join(BASE, f)
-                shutil.copy2(src, dst)
+                fd, tp = tempfile.mkstemp(dir=BASE, prefix=".fg-restore-")
+                os.close(fd)
+                shutil.copyfile(src, tp)
+                try:
+                    os.chmod(tp, 0o600 if f in ("panel_secret", "panel_auth.json", "vpn.json",
+                                                "ddns.json", "warp_keys.json", "notify.json",
+                                                "links.json", "subscriptions.json") else 0o644)
+                except Exception:
+                    pass
+                os.replace(tp, dst)
                 restored.append(f)
 
         vpn_src = os.path.join(tmp, "vpn")
