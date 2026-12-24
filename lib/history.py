@@ -43,6 +43,7 @@ def sample(iface, rx, tx):
             return False
         c.execute("INSERT INTO traffic(ts, iface, rx, tx) VALUES (?,?,?,?)",
                   (now, iface, int(rx), int(tx)))
+        # هر ۱۰ هزار ردیف، ردیف‌های قدیمی‌تر از ۹۰ روز حذف
         if now % 600 < 30:
             c.execute("DELETE FROM traffic WHERE ts < ?", (now - 90 * 86400,))
     return True

@@ -6,7 +6,7 @@
 #  مسیر: /opt/filtergate/lib/ddns.py
 #  این فایل با کاربر fgpanel اجرا می‌شود؛ رکوردها در ddns.json.
 # ============================================================
-import os, re, json, time, socket, hashlib, subprocess
+import os, re, json, time, socket, hashlib, subprocess, tempfile
 import urllib.request, urllib.parse, urllib.error
 
 BASE = os.environ.get("FG_DDNS_BASE") or "/opt/filtergate"
@@ -51,8 +51,13 @@ def load():
 
 
 def save(d):
-    tmp = CFG + ".tmp"
-    json.dump(d, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".fg-ddns-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    try:
+        os.chmod(tmp, 0o600)   # توکن/رمز سرویس‌ها داخل فایل است
+    except Exception:
+        pass
     os.replace(tmp, CFG)
 
 
@@ -150,8 +155,11 @@ def _upd_freedns(f, ip):
 def _upd_namecheap(f, ip):
     host = f.get("hostname", "").strip()
     pw = f.get("password", "")
-    name = host.split(".")[0]
-    url = f"https://dynamicdns.park-your-domain.com/update?host={urllib.parse.quote(name)}&domain={urllib.parse.quote(host)}&password={urllib.parse.quote(pw)}&ip={ip}"
+    if "." not in host:
+        return False, "hostname کامل لازم است"
+    name, _, domain = host.partition(".")
+    url = (f"https://dynamicdns.park-your-domain.com/update?host={urllib.parse.quote(name)}"
+           f"&domain={urllib.parse.quote(domain)}&password={urllib.parse.quote(pw)}&ip={ip}")
     body = _http(url)
     return ("<ErrCount>0</ErrCount>" in body or "done" in body.lower()), body[:160]
 
@@ -254,8 +262,13 @@ def status():
     st = {k: v for k, v in d.items() if k not in ("fields",)}
     # رمزها را برنگردان
     f = d.get("fields") or {}
-    st["fields"] = {k: ("•" * 6 if k in ("password", "token") and v else v)
-                    for k, v in f.items()}
+    def _mask(k, v):
+        if k in ("password", "token") and v:
+            return "•" * 6
+        if k == "url" and v and "?" in str(v):
+            return str(v).split("?", 1)[0] + "?••••"
+        return v
+    st["fields"] = {k: _mask(k, v) for k, v in f.items()}
     st["has_secret"] = bool(f.get("token") or f.get("password"))
     st["providers"] = PROVIDERS
     try:
@@ -276,13 +289,19 @@ def status():
 def configure(data):
     d = load()
     d["enabled"] = bool(data.get("enabled"))
-    d["provider"] = data.get("provider") or d.get("provider") or "duckdns"
-    d["interval"] = max(60, min(3600, int(data.get("interval") or 300)))
+    prov = data.get("provider") or d.get("provider") or "duckdns"
+    try:
+        iv = int(data.get("interval") or 300)
+    except Exception:
+        iv = 300
+    d["interval"] = max(60, min(3600, iv))
     fields = data.get("fields") or {}
     old = d.get("fields") or {}
-    merged = dict(old)
+    # اگر سرویس عوض شده، فیلدهای قدیمی نگه داشته نشوند
+    merged = dict(old) if prov == d.get("provider") else {}
+    d["provider"] = prov
     for k, v in fields.items():
-        if v and not set(v) <= {"•"}:
+        if v and not set(str(v)) <= {"•"}:
             merged[k] = v
     d["fields"] = merged
     # اگر سرویس عوض شده، آدرس‌های قدیمی را نگه ندار

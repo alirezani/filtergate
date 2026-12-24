@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-#  FilterGate - lib/egress.py
+# ============================================================
+#  FilterGate - سنجش خروجی (پینگ/تست/سرعت) برای گراف داشبورد
+#  هر نمونه در history.db (جدول egress) ذخیره می‌شود تا نمودار
+#  «آخرین خروجی VPN» و «آخرین خروجی V2Ray» از داده‌ی واقعی ساخته شود.
+#  مسیر: /opt/filtergate/lib/egress.py
+# ============================================================
 import os, json, time, socket, subprocess
+
 BASE = "/opt/filtergate"
 ACTIVE = f"{BASE}/active_outbound.json"
 VPNCFG = f"{BASE}/vpn.json"
-SAMPLE_GAP = 300
-SPEED_GAP = 1800
+
+SAMPLE_GAP = 300          # حداکثر هر ۵ دقیقه یک نمونه (پینگ سبک)
+SPEED_GAP = 1800          # سنجش سرعت حداکثر هر نیم ساعت
+
 
 def _socks_probe(port=1080, timeout=3.0):
+    """پینگ پورت SOCKS5 لوکال — فقط وقتی هسته فعال است معنا دارد"""
     try:
         t0 = time.time()
         s = socket.create_connection(("127.0.0.1", port), timeout)
@@ -16,10 +25,13 @@ def _socks_probe(port=1080, timeout=3.0):
     except Exception:
         return None
 
+
 def _route(iface=None):
+    """مسیر خروج curl: از کارت VPN یا از SOCKS5 ایکسری"""
     if iface:
         return ["--interface", iface]
     return ["--socks5-hostname", "127.0.0.1:1080"]
+
 
 def _vpn_iface():
     try:
@@ -29,7 +41,9 @@ def _vpn_iface():
     except Exception:
         return None
 
+
 def _http_through_socks(url, timeout=12, iface=None):
+    """درخواست HTTP از طریق SOCKS5 لوکال (Xray) یا کارت VPN"""
     try:
         r = subprocess.run(
             ["curl", "-s", "-o", os.devnull, "-w", "%{http_code} %{time_total}",
@@ -42,7 +56,9 @@ def _http_through_socks(url, timeout=12, iface=None):
         pass
     return None
 
+
 def _speed_test(timeout=20, iface=None):
+    """دانلود ۱ مگابایت از طریق تونل و محاسبه سرعت (Mbps)"""
     url = "https://speed.cloudflare.com/__down?bytes=1000000"
     try:
         r = subprocess.run(
@@ -59,9 +75,11 @@ def _speed_test(timeout=20, iface=None):
         pass
     return None
 
+
 def current_egress_kind():
+    """نوع خروجی فعال: v2ray | vpn | warp | psiphon | none"""
     try:
-        act = json.load(open(f"{BASE}/active_outbound.json", encoding="utf-8"))
+        act = json.load(open(ACTIVE, encoding="utf-8"))
     except Exception:
         act = {}
     if not isinstance(act, dict):
@@ -71,18 +89,23 @@ def current_egress_kind():
         return "v2ray", act.get("name") or proto
     if proto in ("openvpn", "wireguard", "l2tp", "sstp", "openconnect", "vpngate"):
         return "vpn", act.get("name") or proto
+    # اگر active_outbound نبود، از وضعیت VPN بخوان
     try:
-        cfg = json.load(open(f"{BASE}/vpn.json", encoding="utf-8"))
+        cfg = json.load(open(VPNCFG, encoding="utf-8"))
         if isinstance(cfg, list) and cfg:
             return "vpn", cfg[0].get("name", "")
     except Exception:
         pass
     return "none", ""
 
+
 def sample(speed=False, force_kind=None):
+    """یک نمونه‌ی کامل: پینگ SOCKS، HTTP، IP خروجی، (اختیاری) سرعت
+    force_kind: برای ثبت جداگانه‌ی v2ray و vpn وقتی هر دو فعال‌اند."""
     kind, name = current_egress_kind()
     if force_kind:
         kind = force_kind
+    # برای خروجی VPN واقعاً از کارت VPN اندازه‌گیری کن، نه از SOCKS5 ایکسری
     iface = _vpn_iface() if kind == "vpn" else None
     out = {"ts": int(time.time()), "kind": kind, "name": name,
            "socks_ms": None if iface else _socks_probe(),
@@ -103,7 +126,9 @@ def sample(speed=False, force_kind=None):
     _save(out)
     return out
 
+
 def _save(row):
+    """ذخیره در history.db (جدول egress)"""
     try:
         import sqlite3
         c = sqlite3.connect(f"{BASE}/history.db", timeout=10)
@@ -115,6 +140,7 @@ def _save(row):
                   (row["ts"], row["kind"], row["name"], row["socks_ms"],
                    row["http_ms"], row["http_code"], row["speed_mbps"],
                    row["egress_ip"]))
+        # نگه‌داشتن ۱۴ روز
         c.execute("DELETE FROM egress WHERE ts < ?", (int(time.time()) - 14 * 86400,))
         c.commit()
         c.close()
@@ -122,7 +148,9 @@ def _save(row):
     except Exception:
         return False
 
+
 def series(kind="all", hours=24, limit=400):
+    """سری زمانی برای نمودار"""
     try:
         import sqlite3
         c = sqlite3.connect(f"{BASE}/history.db", timeout=10)
@@ -139,15 +167,18 @@ def series(kind="all", hours=24, limit=400):
     except Exception:
         return []
 
+
 def last(kind="all"):
     s = series(kind, hours=24 * 14, limit=1)
     return s[-1] if s else None
 
+
 def sample_all(speed=False):
+    """نمونه‌گیری جداگانه برای هر خروجی فعال (v2ray و VPN) تا گراف هر دو پر شود"""
     out = []
     kinds = set()
     try:
-        act = json.load(open(f"{BASE}/active_outbound.json", encoding="utf-8")) or {}
+        act = json.load(open(ACTIVE, encoding="utf-8")) or {}
         proto = (act.get("protocol") or "").lower()
         if proto in ("vless", "vmess", "trojan", "shadowsocks", "warp"):
             kinds.add("v2ray")
@@ -167,7 +198,9 @@ def sample_all(speed=False):
             out.append(sample(speed=speed, force_kind=kd))
     return out
 
+
 def should_sample():
+    """آیا وقت نمونه‌گیری خودکار رسیده؟"""
     try:
         import sqlite3
         c = sqlite3.connect(f"{BASE}/history.db", timeout=10)
@@ -177,15 +210,18 @@ def should_sample():
     except Exception:
         return True
 
+
 def should_speed():
     try:
         import sqlite3
         c = sqlite3.connect(f"{BASE}/history.db", timeout=10)
-        r = c.execute("SELECT ts FROM egress WHERE speed_mbps IS NOT NULL ORDER BY ts DESC LIMIT 1").fetchone()
+        r = c.execute("SELECT ts FROM egress WHERE speed_mbps IS NOT NULL "
+                      "ORDER BY ts DESC LIMIT 1").fetchone()
         c.close()
         return (not r) or (int(time.time()) - r[0] >= SPEED_GAP)
     except Exception:
         return True
+
 
 if __name__ == "__main__":
     import sys
@@ -196,6 +232,7 @@ if __name__ == "__main__":
         k = sys.argv[2] if len(sys.argv) > 2 else "all"
         print(json.dumps(series(k), ensure_ascii=False))
     elif cmd == "last":
-        print(json.dumps(last(sys.argv[2] if len(sys.argv) > 2 else "all"), ensure_ascii=False))
+        print(json.dumps(last(sys.argv[2] if len(sys.argv) > 2 else "all"),
+                         ensure_ascii=False))
     else:
         print("usage: egress.py [sample [--speed]|series <kind>|last <kind>]")
