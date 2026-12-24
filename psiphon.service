@@ -1,3 +1,5 @@
+[Unit]
+ConditionPathExists=!/opt/filtergate/direct_mode
 Description=FilterGate Psiphon (خروجی جایگزین)
 After=network-online.target
 Wants=network-online.target
