@@ -11,7 +11,7 @@ WorkingDirectory=/opt/filtergate/panel
 # گواهی self-signed در /opt/filtergate/ssl ساخته می‌شود (PANEL_HTTPS=1)
 Environment=PANEL_HOME=/opt/filtergate
 ExecStartPre=-/opt/filtergate/venv/bin/python /opt/filtergate/lib/panel_cert.py
-ExecStart=/opt/filtergate/venv/bin/gunicorn -w 2 -b 0.0.0.0:8080 --timeout 60 --certfile /opt/filtergate/ssl/panel.crt --keyfile /opt/filtergate/ssl/panel.key app:app
+ExecStart=/opt/filtergate/venv/bin/gunicorn -c /opt/filtergate/panel/gunicorn.conf.py app:app
 Restart=always
 RestartSec=3
 

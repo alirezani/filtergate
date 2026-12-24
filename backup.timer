@@ -1,11 +1,11 @@
 [Unit]
 Description=Run FilterGate daily backup
-Requires=filtergate-backup.service
 
 [Timer]
 OnCalendar=*-*-* 03:30:00
 RandomizedDelaySec=600
 Persistent=true
+Unit=filtergate-backup.service
 
 [Install]
 WantedBy=timers.target
