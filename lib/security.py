@@ -1,89 +1,139 @@
 #!/usr/bin/env python3
 """
-FilterGate - امنیت پنل
-- CSRF/Origin/Referer هم‌دامنه
-- کوکی نشست HttpOnly + SameSite=Lax (+Secure در HTTPS)
-- session fixation protection
+FilterGate — امنیت پنل: محدودیت تلاش ورود، لاگ ممیزی، HTTPS
 """
-import os, hmac, hashlib, time, secrets
+import os, json, time, tempfile
 
 BASE = "/opt/filtergate"
-SECRET_FILE = f"{BASE}/panel_secret"
+FAILS = f"{BASE}/login_fails.json"
+AUDIT = f"{BASE}/logs/audit.log"
 
 
-def _secret():
-    if not os.path.exists(SECRET_FILE):
-        with open(SECRET_FILE, "w") as f:
-            f.write(secrets.token_hex(32))
-        os.chmod(SECRET_FILE, 0o600)
-    return open(SECRET_FILE).read().strip()
+def _cfg(key, default=""):
+    try:
+        for line in open(f"{BASE}/config.env", encoding="utf-8"):
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return default
 
 
-def sign(data):
-    return hmac.new(_secret().encode(), data.encode(), hashlib.sha256).hexdigest()
+def _load():
+    try:
+        return json.load(open(FAILS, encoding="utf-8"))
+    except Exception:
+        return {}
 
 
-def verify(data, sig):
-    return hmac.compare_digest(sign(data), sig)
+def _save(d):
+    fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".fg-fails-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, FAILS)
 
 
-def token_for_session(sess_id):
-    return sign(f"session:{sess_id}:{int(time.time()) // 3600}")
+def check(ip):
+    """آیا این IP قفل است؟"""
+    max_tries = int(_cfg("LOGIN_MAX_TRIES", "5") or 5)
+    lock_sec = int(_cfg("LOGIN_LOCK_SEC", "600") or 600)
+    d = _load()
+    rec = d.get(ip)
+    if not rec:
+        return {"locked": False, "tries": 0, "left": max_tries}
+    if rec.get("until", 0) > time.time():
+        return {"locked": True, "seconds": int(rec["until"] - time.time()),
+                "tries": rec.get("tries", 0), "left": 0}
+    # قفل منقضی شده
+    if rec.get("until"):
+        d.pop(ip, None)
+        _save(d)
+        return {"locked": False, "tries": 0, "left": max_tries}
+    return {"locked": False, "tries": rec.get("tries", 0),
+            "left": max(0, max_tries - rec.get("tries", 0))}
 
 
-def cookie_flags(https=False):
-    """پرچم‌های کوکی نشست"""
-    flags = ["HttpOnly", "SameSite=Lax", "Path=/"]
-    if https:
-        flags.append("Secure")
-    return "; ".join(flags)
+def fail(ip, user=""):
+    max_tries = int(_cfg("LOGIN_MAX_TRIES", "5") or 5)
+    lock_sec = int(_cfg("LOGIN_LOCK_SEC", "600") or 600)
+    d = _load()
+    rec = d.setdefault(ip, {"tries": 0, "until": 0, "first": time.time()})
+    rec["tries"] = rec.get("tries", 0) + 1
+    locked = False
+    if rec["tries"] >= max_tries:
+        rec["until"] = time.time() + lock_sec
+        locked = True
+        audit("login_locked", f"ip={ip} user={user} tries={rec['tries']}")
+    _save(d)
+    return {"locked": locked, "tries": rec["tries"],
+            "left": max(0, max_tries - rec["tries"]),
+            "seconds": lock_sec if locked else 0}
 
 
-def same_origin(request):
-    """بررسی Origin/Referer هم‌دامنه برای POST"""
-    origin = request.headers.get("Origin")
-    referer = request.headers.get("Referer")
-    host = request.headers.get("Host", "").split(":")[0]
-    # اگر هیچ‌کدام نبود، بررسی نمی‌شود (کلاینت‌های غیرمرورگر)
-    if not origin and not referer:
-        return True
-    # Origin بررسی
-    if origin:
-        try:
-            from urllib.parse import urlparse
-            o_host = urlparse(origin).hostname or ""
-            if o_host and o_host != host:
-                return False
-        except Exception:
-            return False
-    if referer:
-        try:
-            from urllib.parse import urlparse
-            r_host = urlparse(referer).hostname or ""
-            if r_host and r_host != host:
-                return False
-        except Exception:
-            return False
+def success(ip):
+    d = _load()
+    if ip in d:
+        d.pop(ip)
+        _save(d)
     return True
 
 
-def new_session_id():
-    return secrets.token_urlsafe(32)
+def audit(kind, detail=""):
+    try:
+        os.makedirs(f"{BASE}/logs", exist_ok=True)
+        with open(AUDIT, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {kind} {detail}\n")
+    except Exception:
+        pass
 
 
-def hash_password(pw):
-    salt = secrets.token_hex(16)
-    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 100000)
-    return f"{salt}:{h.hex()}"
+def audit_tail(lines=200):
+    try:
+        with open(AUDIT, encoding="utf-8") as f:
+            data = f.readlines()
+        return "".join(data[-lines:])
+    except Exception:
+        return ""
 
 
-def check_password(pw, stored):
-    if not stored or ":" not in stored:
-        return False
-    salt, h = stored.split(":", 1)
-    calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 100000).hex()
-    return hmac.compare_digest(calc, h)
+def ensure_cert():
+    """ساخت گواهی self-signed اگر نیست"""
+    cert = f"{BASE}/ssl/panel.crt"
+    key = f"{BASE}/ssl/panel.key"
+    if os.path.exists(cert) and os.path.exists(key):
+        return {"ok": True, "cert": cert, "key": key, "created": False}
+
+    try:
+        os.makedirs(f"{BASE}/ssl", exist_ok=True)
+    except Exception:
+        pass
+    host = _cfg("LAN_IP", "192.168.10.1")
+    domain = _cfg("PANEL_DOMAIN")
+    cn = domain or host
+
+    cmd = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+           "-keyout", key, "-out", cert, "-days", "3650",
+           "-subj", f"/CN={cn}",
+           "-addext", f"subjectAltName=DNS:{cn},IP:{host},IP:127.0.0.1"]
+    import subprocess
+    # پوشه‌ی ssl مال fgpanel است؛ به root نیازی نیست
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if r.returncode != 0:
+        return {"ok": False, "msg": (r.stderr or "openssl ناموفق")[-200:]}
+    try:
+        os.chmod(key, 0o600)
+        os.chmod(cert, 0o644)
+    except Exception:
+        pass
+    return {"ok": True, "cert": cert, "key": key, "created": True}
 
 
-if __name__ == "__main__":
-    print("ok")
+def cert_info():
+    cert = f"{BASE}/ssl/panel.crt"
+    if not os.path.exists(cert):
+        return {"exists": False}
+    import subprocess
+    r = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-subject",
+                        "-dates"], capture_output=True, text=True, timeout=20)
+    return {"exists": True, "info": r.stdout.strip()}
