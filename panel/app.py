@@ -3,13 +3,15 @@
 #  FilterGate Web Panel
 #  مسیر: /opt/filtergate/panel/app.py
 # ============================================================
-import os, sys, json, subprocess, time, re, secrets, threading, shutil
+import os, sys, json, subprocess, time, re, secrets, threading, shutil, hashlib
 from functools import wraps
 from flask import Flask, request, session, redirect, render_template, jsonify
+from urllib.parse import urlsplit
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE     = "/opt/filtergate"
 sys.path.insert(0, f"{BASE}/lib")
+import priv
 
 AUTH     = f"{BASE}/panel_auth.json"
 CFG_FILE = f"{BASE}/config.env"
@@ -66,6 +68,50 @@ else:
 
 app = Flask(__name__)
 app.secret_key = app_secret
+# کوکی Secure مطابق تنظیم TLS پنل؛ HttpOnly و SameSite=Lax همیشه فعال‌اند.
+_panel_https = False
+try:
+    for _line in open(CFG_FILE, encoding="utf-8"):
+        if _line.strip().startswith("PANEL_HTTPS="):
+            _panel_https = _line.strip().split("=", 1)[1].strip() == "1"
+            break
+except OSError:
+    pass
+app.config.update(
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=_panel_https,
+    SESSION_COOKIE_NAME="filtergate_session",
+)
+
+DIRECT_FLAG = f"{BASE}/direct_mode"
+STOPPED_FLAG = f"{BASE}/core_stopped"
+# در حالت مستقیم هیچ خروجی‌ای نباید فعال شود
+_PROXY_ACTIONS = re.compile(
+    r"^/api/(links/[^/]+/activate|outbounds/auto|core/(start|restart)|psiphon/(start|restart|region|edge)"
+    r"|cfscan/apply|warp/apply|vpn/[^/]+/up)$")
+
+@app.before_request
+def _csrf_and_direct_mode_guard():
+    # همه‌ی POSTهای پنل فقط از origin خود پنل پذیرفته شوند. این کنترل برای
+    # فرم ورود هم فعال است و به کتابخانه‌ی جانبی نیاز ندارد.
+    if request.method == "POST":
+        origin = request.headers.get("Origin", "")
+        referer = request.headers.get("Referer", "")
+        candidate = origin or referer
+        if not candidate:
+            return jsonify(ok=False, msg="درخواست بدون Origin/Referer پذیرفته نیست"), 403
+        try:
+            parsed = urlsplit(candidate)
+            if parsed.netloc.lower() != request.host.lower() or parsed.scheme not in ("http", "https"):
+                return jsonify(ok=False, msg="درخواست بین‌دامنه‌ای مسدود شد"), 403
+        except Exception:
+            return jsonify(ok=False, msg="Origin نامعتبر است"), 403
+
+    if (request.method == "POST" and session.get("user") and os.path.exists(DIRECT_FLAG)
+            and _PROXY_ACTIONS.match(request.path)):
+        return jsonify(ok=False, msg="حالت «اینترنت مستقیم» روشن است؛ اول آن را خاموش کنید"), 409
+
 
 # ============================================================
 #  helpers
@@ -122,10 +168,33 @@ def run(cmd_list, timeout=10):
     except Exception as ex:
         return subprocess.CompletedProcess([], 1, "", str(ex))
 
+def _int(v, default, lo=None, hi=None):
+    """تبدیل امن ورودی به عدد صحیح با محدوده؛ ورودی خراب خطای ۵۰۰ نمی‌دهد."""
+    try:
+        n = int(v)
+    except Exception:
+        n = default
+    if lo is not None:
+        n = max(lo, n)
+    if hi is not None:
+        n = min(hi, n)
+    return n
+
+def _auth_stamp():
+    """اثر انگشت فایل کاربران: با تغییر/حذف کاربر یا رمز، نشست‌های قبلی باطل می‌شوند."""
+    try:
+        return hashlib.sha256(open(AUTH, "rb").read()).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
 def login_required(f):
     @wraps(f)
     def w(*a, **k):
         if not session.get("user"):
+            return redirect("/login")
+        if session.get("auth_stamp") != _auth_stamp():
+            session.clear()
             return redirect("/login")
         return f(*a, **k)
     return w
@@ -138,6 +207,10 @@ def load_users():
 
 def save_users(u):
     json.dump(u, open(AUTH, "w"))
+    try:
+        os.chmod(AUTH, 0o600)   # هش رمزها
+    except Exception:
+        pass
 
 def core_required(f):
     @wraps(f)
@@ -167,10 +240,10 @@ def net_required(f):
 #  auth
 # ============================================================
 def _client_ip():
-    # X-Forwarded-For فقط اگر از پروکسی معتبر (لوکال) آمده باشد پذیرفته می‌شود؛
-    # وگرنه هر کسی با یک هدر جعلی قفل ورود را دور می‌زد.
+    # X-Forwarded-For فقط وقتی پذیرفته می‌شود که TRUST_PROXY=1 باشد و درخواست از
+    # پروکسی محلی آمده باشد؛ وگرنه با هدر جعلی قفل ورود دور می‌خورد.
     peer = request.remote_addr or "0.0.0.0"
-    if peer in ("127.0.0.1", "::1"):
+    if peer in ("127.0.0.1", "::1") and env().get("TRUST_PROXY", "0") == "1":
         xf = request.headers.get("X-Forwarded-For", "")
         if xf:
             return xf.split(",")[0].strip()
@@ -195,7 +268,9 @@ def login():
         p = request.form.get("password", "")
         users = load_users()
         if u in users and check_password_hash(users[u], p):
+            session.clear()  # چرخش session برای جلوگیری از session fixation
             session["user"] = u
+            session["auth_stamp"] = _auth_stamp()
             if security:
                 security.success(ip)
                 security.audit("login_ok", f"user={u} ip={ip}")
@@ -219,10 +294,25 @@ def login():
                            t=(i18n.strings(lang) if i18n else {}),
                            dir=(i18n.direction(lang) if i18n else "rtl"))
 
-@app.route("/logout")
+@app.route("/api/mode", methods=["GET", "POST"])
+@login_required
+def api_mode():
+    if request.method == "POST":
+        d = request.get_json(silent=True)
+        if not isinstance(d, dict) or not isinstance(d.get("direct"), bool):
+            return jsonify(ok=False, msg="مقدار direct لازم است"), 400
+        r = priv.call("direct", "on" if d["direct"] else "off", timeout=110)
+        if security:
+            security.audit("direct_mode", f"on={d['direct']} rc={r.returncode} user={session.get('user')}")
+        if r.returncode != 0:
+            return jsonify(ok=False, direct=os.path.exists(DIRECT_FLAG),
+                           msg=(r.stderr or r.stdout or "ناموفق").strip()[-300:]), 500
+    return jsonify(ok=True, direct=os.path.exists(DIRECT_FLAG))
+
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
-    return redirect("/login")
+    return jsonify(ok=True)
 
 @app.route("/")
 @login_required
@@ -356,13 +446,14 @@ def net_rate():
     now = time.time()
     rx, tx = rb("rx_bytes"), rb("tx_bytes")
     last = NET_LAST.get("t")
-    NET_LAST["t"], NET_LAST["rx"], NET_LAST["tx"] = now, rx, tx
+    prx, ptx = NET_LAST.get("rx", rx), NET_LAST.get("tx", tx)
+    NET_LAST.update(t=now, rx=rx, tx=tx)
     if not last:
         return {"rx": 0, "tx": 0, "rx_total": rx, "tx_total": tx, "wan": wan}
     dt = max(0.001, now - last)
     return {
-        "rx": max(0, int((rx - NET_LAST.get("prx", rx)) / dt)),
-        "tx": max(0, int((tx - NET_LAST.get("ptx", tx)) / dt)),
+        "rx": max(0, int((rx - prx) / dt)),
+        "tx": max(0, int((tx - ptx) / dt)),
         "rx_total": rx, "tx_total": tx, "wan": wan,
     }
 
@@ -413,26 +504,31 @@ def _pkg_manager():
 
 
 def _pkg_updates(force=False):
-    """تعداد بسته‌های قابل آپدیت"""
+    """تعداد بسته‌های قابل آپدیت (با کش ۵ دقیقه‌ای تا هر GET سیستم را کند نکند)"""
     mgr = _pkg_manager()
     if not mgr:
         return 0
+    now = time.time()
+    if not force and "avail" in UPDATE_STATE and now - UPDATE_STATE.get("avail_ts", 0) < 300:
+        return UPDATE_STATE["avail"]
+    n = 0
     try:
         if mgr == "apt-get":
             r = run(["apt-get", "-s", "-o", "Debug::NoLocking=1", "upgrade"],
                     timeout=90)
             n = sum(1 for l in r.stdout.splitlines() if l.startswith("Inst "))
-            return n
-        if mgr in ("dnf", "yum"):
+        elif mgr in ("dnf", "yum"):
             r = run([mgr, "check-update"], timeout=90)
-            return sum(1 for l in r.stdout.splitlines()
-                       if l and not l.startswith(("Loaded", "Last", "Security", " ")))
-        if mgr == "pacman":
+            n = sum(1 for l in r.stdout.splitlines()
+                    if l and not l.startswith(("Loaded", "Last", "Security", " ")))
+        elif mgr == "pacman":
             r = run(["pacman", "-Qu"], timeout=60)
-            return len([l for l in r.stdout.splitlines() if l.strip()])
+            n = len([l for l in r.stdout.splitlines() if l.strip()])
     except Exception:
-        pass
-    return 0
+        n = 0
+    UPDATE_STATE["avail"] = n
+    UPDATE_STATE["avail_ts"] = now
+    return n
 
 
 def _do_upgrade(core=True, full=False):
@@ -443,13 +539,7 @@ def _do_upgrade(core=True, full=False):
     if not mgr:
         return {"ok": False, "msg": "مدیر بسته پیدا نشد"}
 
-    if mgr == "apt-get":
-        cmd = ["sudo", "-n", "apt-get", "update"]
-        cmd += ["-y", "upgrade"] if full else ["-y", "upgrade", "--with-new-pkgs"]
-    elif mgr in ("dnf", "yum"):
-        cmd = ["sudo", "-n", mgr, "upgrade", "-y"]
-    else:
-        cmd = ["sudo", "-n", "pacman", "-Syu", "--noconfirm"]
+    cmd = priv.argv("pkg-upgrade")
 
     def worker():
         UPDATE_STATE["running"] = True
@@ -475,16 +565,16 @@ def api_ping_free():
     """پینگ آزاد: آدرس یا دامنه دلخواه"""
     d = request.get_json(force=True) or {}
     host = (d.get("host") or "").strip()
-    count = max(1, min(20, int(d.get("count") or 4)))
+    count = _int(d.get("count"), 4, 1, 20)
     if not host:
         return jsonify(ok=False, msg="آدرس لازم است"), 400
-    if not re.match(r"^[A-Za-z0-9_.:\-\[\]]+$", host):
-        return jsonify(ok=False, msg="آدرس نامعتبر"), 400
 
-    # اگر آدرس وب بود، دامنه را استخراج کن
+    # اگر آدرس وب بود، دامنه را استخراج کن (اول این کار، بعد از اعتبارسنجی)
     m = re.match(r"^(?:https?|ftp)://([^/:]+)", host)
     if m:
         host = m.group(1)
+    if host.startswith("-") or not re.match(r"^[A-Za-z0-9_.:\-\[\]]+$", host):
+        return jsonify(ok=False, msg="آدرس نامعتبر"), 400
 
     r = run(["ping", "-c", str(count), "-W", "3", host], timeout=count * 4 + 8)
     out = r.stdout or ""
@@ -589,6 +679,11 @@ def api_core_action(action):
         r = sudo_run(m[action], timeout=45)
     except ValueError as ex:
         return jsonify(ok=False, msg=str(ex)), 403
+    if r.returncode == 0:
+        if action == "stop":
+            open(STOPPED_FLAG, "w").close()
+        elif os.path.exists(STOPPED_FLAG):
+            os.remove(STOPPED_FLAG)
     return jsonify(ok=(r.returncode == 0), msg=(r.stderr or r.stdout).strip()[:500])
 
 @app.route("/api/psiphon/<action>", methods=["POST"])
@@ -739,7 +834,7 @@ def api_links_test():
 @login_required
 @core_required
 def api_links_best():
-    limit = int(request.args.get("limit", 5) or 5)
+    limit = _int(request.args.get("limit"), 5, 1, 100)
     return jsonify(items=xm.best_links(limit))
 
 @app.route("/api/subs", methods=["GET", "POST"])
@@ -775,7 +870,7 @@ def api_sub_delete(sid):
     act = xm.active_outbound() or {}
     if any(str(i.get("id")) == str(act.get("id")) for i in doomed):
         try:
-            xm._write_json(xm.ACTIVE, {})
+            xm.clear_active()
         except Exception:
             pass
         sudo_run("restart_core", timeout=45)
@@ -1009,7 +1104,46 @@ def api_ddns_update():
     return jsonify(ddns.update(force=True))
 
 # ---------- اسکن IP کلودفلر ----------
-CF_JOB = {"running": False, "log": [], "result": None}
+CF_JOB = {"running": False, "log": [], "result": None, "via": "", "started": 0}
+
+
+def _cfscan_direct_ready():
+    """آیا کاربر fgscan (برای اسکن مستقیم WAN) ساخته شده است؟"""
+    try:
+        import pwd
+        pwd.getpwnam("fgscan")
+        return True
+    except Exception:
+        return False
+
+
+def _cf_worker(req):
+    """اجرای اسکن در پروسه‌ی جدا (fg-root → کاربر fgscan) با لاگ زنده."""
+    p = subprocess.Popen(priv.argv("cfscan"), stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        p.stdin.write(json.dumps(req, ensure_ascii=False))
+        p.stdin.close()
+    except Exception:
+        pass
+    for line in p.stderr:
+        line = line.rstrip("\n")
+        if line:
+            CF_JOB["log"].append(line)
+            if len(CF_JOB["log"]) > 300:
+                del CF_JOB["log"][:100]
+    out = (p.stdout.read() or "").strip()
+    rc = p.wait()
+    if not out:
+        return None, f"اسکنر خروجی نداد (کد {rc})"
+    try:
+        r = json.loads(out.splitlines()[-1])
+    except Exception as ex:
+        return None, f"خروجی اسکن نامعتبر: {ex}"
+    if not isinstance(r, dict):
+        return None, "خروجی اسکن نامعتبر"
+    return r, None
+
 
 def _valid_cidr(c):
     """اعتبارسنجی CIDR/آی‌پی برای انتخاب رنج"""
@@ -1026,12 +1160,19 @@ def api_cfscan_cached():
     if cfscan is None:
         return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
     return jsonify({"cached": cfscan.cached(), "job": CF_JOB,
+                    "direct_ready": _cfscan_direct_ready(),
+                    "defaults": {"via": "direct", "sni": "cloudflare.com",
+                                 "ports": getattr(cfscan, "DEFAULT_PORTS", [443]),
+                                 "count": 120, "deep": 8, "timeout": 3.0,
+                                 "concurrency": 64, "retries": 2,
+                                 "speed_seconds": 6, "min_speed": 0},
                     "ranges": {"source": cfscan.ranges()[1],
                                "count": len(cfscan.ranges()[0])},
                     "sources": cfscan.sources_list(),
                     "all": {"count": len(cfscan.all_ranges()),
                             "v4": len(cfscan.all_ranges(ipv4_only=True))},
-                    "selected": cfscan.load_selected()})
+                    "selected": cfscan.load_selected(),
+                    "links": xm.cf_link_candidates()})
 
 # ---------- منابع رنج IP کلودفلر ----------
 @app.route("/api/cfscan/sources", methods=["GET"])
@@ -1095,35 +1236,95 @@ def api_cfscan_run():
         return jsonify(ok=False, msg="ماژول اسکن بارگذاری نشده"), 500
     if CF_JOB["running"]:
         return jsonify(ok=False, msg="یک اسکن در حال اجراست")
-    # اسکن فقط باید از تونل (اینترنت ورودی فیلترشده) رد شود
-    if getattr(cfscan, "USE_TUNNEL", False) and not cfscan.tunnel_ok():
-        return jsonify(ok=False, msg="تونل Xray فعال نیست — اسکن فقط از طریق تونل انجام می‌شود")
     d = request.get_json(force=True) or {}
-    count = max(10, min(50000, int(d.get("count") or 120)))
-    ports = d.get("ports") or [443]
-    ports = [int(p) for p in ports if str(p).isdigit()][:6] or [443]
-    deep = max(1, min(20, int(d.get("deep") or 8)))
+    if not isinstance(d, dict):
+        return jsonify(ok=False, msg="ساختار نامعتبر"), 400
+    via = str(d.get("via") or "direct").strip().lower()
+    if via not in ("direct", "tunnel"):
+        via = "direct"
+    if via == "tunnel" and not cfscan.tunnel_ok():
+        return jsonify(ok=False, msg="تونل Xray فعال نیست — یا حالت «مستقیم» را انتخاب کنید")
+    if via == "direct" and not _cfscan_direct_ready():
+        return jsonify(ok=False,
+                       msg="کاربر fgscan ساخته نشده؛ install.sh را دوباره اجرا کنید (یا فعلاً حالت تونل)")
+    count = _int(d.get("count"), 120, 10, 20000)
+    raw_ports = d.get("ports") or getattr(cfscan, "DEFAULT_PORTS", [443])
+    if isinstance(raw_ports, str):
+        raw_ports = re.split(r"[\s,;]+", raw_ports)
+    ports = []
+    for p in raw_ports:
+        try:
+            pi = int(str(p).strip())
+        except Exception:
+            continue
+        if 1 <= pi <= 65535 and pi not in ports:
+            ports.append(pi)
+    ports = ports[:8] or [443]
+    deep = _int(d.get("deep"), 8, 1, 20)
     speed = bool(d.get("speed", True))
-    cidrs = d.get("ranges")
+    sni = str(d.get("sni") or "cloudflare.com").strip().lower().rstrip(".")[:253]
+    if not re.match(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", sni):
+        return jsonify(ok=False, msg="SNI/دامنه نامعتبر است (فقط نام دامنه، مثل cloudflare.com)"), 400
+    try:
+        timeout = max(1.0, min(10.0, float(d.get("timeout", 3.0))))
+    except Exception:
+        timeout = 3.0
+    concurrency = _int(d.get("concurrency"), 64, 8, 128)
+    retries = _int(d.get("retries"), 2, 1, 4)
+    speed_seconds = _int(d.get("speed_seconds"), 6, 3, 20)
+    try:
+        min_speed = max(0.0, min(1000.0, float(d.get("min_speed", 0))))
+    except Exception:
+        min_speed = 0.0
+    cidrs = d.get("ranges") if d.get("ranges") is not None else d.get("cidrs")
     if isinstance(cidrs, str):
         cidrs = [x.strip() for x in re.split(r"[\s,;]+", cidrs) if x.strip()]
     if cidrs:
-        cidrs = [c for c in cidrs if _valid_cidr(c)]
+        if not isinstance(cidrs, list):
+            return jsonify(ok=False, msg="فهرست رنج نامعتبر"), 400
+        cidrs = [c for c in cidrs if _valid_cidr(c)][:5000]
+        if not cidrs:
+            return jsonify(ok=False, msg="هیچ رنج/آی‌پی معتبری در ورودی نبود"), 400
+    req = {"count": count, "ports": ports, "deep": deep, "do_speed": speed,
+           "via": via, "sni": sni, "timeout": timeout, "concurrency": concurrency,
+           "retries": retries, "speed_seconds": speed_seconds,
+           "min_speed": min_speed, "cidrs": cidrs or None}
 
     def worker():
-        CF_JOB.update(running=True, log=[], result=None)
+        CF_JOB.update(running=True, log=["شروع اسکن..."], result=None,
+                      via=via, started=int(time.time()))
         try:
-            r = cfscan.scan(count, ports, deep, do_speed=speed,
-                            progress=lambda m: CF_JOB["log"].append(m),
-                            cidrs=cidrs or None)
-            CF_JOB["result"] = r
+            r, err = _cf_worker(req)
+            if r is not None:
+                cfscan.save_result(r)
+                CF_JOB["result"] = r
+                if not r.get("ok") and r.get("msg"):
+                    CF_JOB["log"].append(r["msg"])
+            else:
+                CF_JOB["log"].append("خطا: " + (err or "اسکن ناموفق"))
+                CF_JOB["result"] = {"ok": False, "msg": err or "اسکن ناموفق",
+                                    "rows": [], "ts": int(time.time())}
         except Exception as ex:
             CF_JOB["log"].append(f"خطا: {ex}")
         finally:
             CF_JOB["running"] = False
 
     threading.Thread(target=worker, daemon=True).start()
-    return jsonify(ok=True, msg=f"اسکن {count} IP شروع شد")
+    return jsonify(ok=True,
+                   msg=f"اسکن {count} IP شروع شد ({'مستقیم از WAN' if via == 'direct' else 'از تونل Xray'})")
+
+@app.route("/api/cfscan/apply", methods=["POST"])
+@login_required
+def api_cfscan_apply():
+    """اعمال IP تمیز کلودفلر روی یک لینک Xray (آدرس لینک عوض می‌شود)"""
+    d = request.get_json(force=True) or {}
+    if not isinstance(d, dict):
+        return jsonify(ok=False, msg="ساختار نامعتبر"), 400
+    r = xm.apply_cf_ip(d.get("ip", ""), d.get("port", 443),
+                       sni=d.get("sni", ""), link_id=d.get("link_id") or None)
+    if r.get("ok") and r.get("need_restart"):
+        sudo_run("restart_core", timeout=45)
+    return jsonify(r)
 
 # ---------- مدیریت سرور: ری‌استارت / خاموشی ----------
 POWER = f"{BASE}/power_request.json"
@@ -1152,7 +1353,7 @@ def api_system_power():
         # تایمر systemd هم باید لغو شود، نه فقط فایل
         sudo_run("power_cancel", timeout=20)
         return jsonify(ok=True, msg="زمان‌بندی لغو شد")
-    delay = max(10, min(3600, int(d.get("delay") or 30)))
+    delay = _int(d.get("delay"), 30, 10, 3600)
     when = int(time.time()) + delay
     payload = {"action": action, "at": when, "by": session.get("user", "")}
     json.dump(payload, open(POWER, "w"), ensure_ascii=False)
@@ -1187,7 +1388,7 @@ def api_egress():
     if egress is None:
         return jsonify(ok=False, msg="ماژول egress بارگذاری نشده"), 500
     kind = request.args.get("kind", "all")
-    hours = int(request.args.get("hours", 24) or 24)
+    hours = _int(request.args.get("hours"), 24, 1, 24 * 14)
     return jsonify(series=egress.series(kind, hours),
                    last_vpn=egress.last("vpn"), last_v2ray=egress.last("v2ray"),
                    kind=egress.current_egress_kind())
@@ -1340,7 +1541,7 @@ def api_psiphon_edge_discover():
 @core_required
 def api_psiphon_edge_ping():
     d = request.get_json(force=True) or {}
-    ms = xm.psiphon_ping_edge(d.get("ip", ""), int(d.get("port", 443) or 443))
+    ms = xm.psiphon_ping_edge(d.get("ip", ""), _int(d.get("port"), 443, 1, 65535))
     return jsonify(ok=ms is not None, ms=ms)
 
 
@@ -1442,14 +1643,14 @@ def api_vpn_test():
 @vpn_required
 def api_vpngate():
     country = request.args.get("country", "")
-    limit = int(request.args.get("limit", 40) or 40)
+    limit = _int(request.args.get("limit"), 40, 1, 200)
     return jsonify(vm.vpngate_list(limit=limit, country=country))
 
 @app.route("/api/vpngate/best")
 @login_required
 @vpn_required
 def api_vpngate_best():
-    limit = int(request.args.get("limit", 20) or 20)
+    limit = _int(request.args.get("limit"), 20, 1, 100)
     return jsonify(vm.vpngate_best(limit=limit))
 
 @app.route("/api/vpn/live")
@@ -1474,9 +1675,13 @@ def api_vpngate_add():
 def api_clients():
     if request.method == "GET":
         return jsonify(sorted(os.listdir(CLIENTS)))
-    d  = request.get_json(force=True) or {}
+        d = request.get_json(force=True) or {}
     ip = d.get("ip", "").strip()
-    if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip):
+    import ipaddress
+    try:
+        if str(ipaddress.IPv4Address(ip)) != ip:
+            raise ValueError
+    except Exception:
         return jsonify(ok=False, msg="IP نامعتبر"), 400
     path = os.path.join(CLIENTS, ip)
     if request.method == "POST":
@@ -1551,6 +1756,8 @@ def api_limits():
 @app.route("/api/limits", methods=["POST"])
 @login_required
 def api_limits_add():
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
     r = limits.add_client(d.get("ip", ""), d.get("name", ""),
                           d.get("down_mbps", 0), d.get("up_mbps", 0),
@@ -1560,23 +1767,31 @@ def api_limits_add():
 @app.route("/api/limits/<ip>/speed", methods=["POST"])
 @login_required
 def api_limits_speed(ip):
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
     return jsonify(limits.apply_speed(ip, d.get("down_mbps", 0), d.get("up_mbps", 0)))
 
 @app.route("/api/limits/<ip>/block", methods=["POST"])
 @login_required
 def api_limits_block(ip):
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
     return jsonify(limits.set_blocked(ip, bool(d.get("blocked", True))))
 
 @app.route("/api/limits/<ip>/reset", methods=["POST"])
 @login_required
 def api_limits_reset(ip):
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
     return jsonify(limits.reset_usage(ip))
 
 @app.route("/api/limits/<ip>", methods=["DELETE"])
 @login_required
 def api_limits_del(ip):
+    if not limits:
+        return jsonify(ok=False, msg="ماژول limits بارگذاری نشده"), 500
     return jsonify(limits.remove_client(ip))
 
 
@@ -1593,6 +1808,8 @@ def api_backup_list():
 @app.route("/api/backup", methods=["POST"])
 @login_required
 def api_backup_create():
+    if not backup:
+        return jsonify(ok=False, msg="ماژول backup بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
     r = backup.create(d.get("note", ""))
     if security:
@@ -1602,6 +1819,8 @@ def api_backup_create():
 @app.route("/api/backup/restore", methods=["POST"])
 @login_required
 def api_backup_restore():
+    if not backup:
+        return jsonify(ok=False, msg="ماژول backup بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
     r = backup.restore(d.get("file", ""))
     if security:
@@ -1612,6 +1831,8 @@ def api_backup_restore():
 @login_required
 def api_backup_download(name):
     from flask import send_from_directory
+    if not backup:
+        return jsonify(ok=False, msg="ماژول backup بارگذاری نشده"), 500
     if "/" in name or ".." in name:
         return jsonify(ok=False, msg="نام نامعتبر"), 400
     return send_from_directory(f"{BASE}/backups", name, as_attachment=True)
@@ -1634,6 +1855,8 @@ def api_security():
 @app.route("/api/security/cert", methods=["POST"])
 @login_required
 def api_security_cert():
+    if not security:
+        return jsonify(ok=False, msg="ماژول امنیت بارگذاری نشده"), 500
     r = security.ensure_cert()
     if security:
         security.audit("cert_generated", str(r.get("ok")))
@@ -1658,7 +1881,21 @@ def api_notify_get():
 @app.route("/api/notify", methods=["POST"])
 @login_required
 def api_notify_save():
+    if not notifier:
+        return jsonify(ok=False, msg="ماژول notifier بارگذاری نشده"), 500
     d = request.get_json(force=True) or {}
+    if not isinstance(d, dict):
+        return jsonify(ok=False, msg="ساختار نامعتبر"), 400
+    clean = {}
+    for k in ("token", "chat", "webhook"):
+        if k in d:
+            clean[k] = str(d.get(k) or "").strip()[:300]
+    if "enabled" in d:
+        clean["enabled"] = bool(d.get("enabled"))
+    if isinstance(d.get("events"), dict):
+        clean["events"] = {k: bool(v) for k, v in d["events"].items()
+                           if k in ("core_down", "wan_down", "quota")}
+    d = clean
     if not d.get("token"):
         d.pop("token", None)
     c = notifier.save_config(d)
@@ -1669,6 +1906,8 @@ def api_notify_save():
 @app.route("/api/notify/test", methods=["POST"])
 @login_required
 def api_notify_test():
+    if not notifier:
+        return jsonify(ok=False, msg="ماژول notifier بارگذاری نشده"), 500
     return jsonify(notifier.test())
 
 
@@ -1691,8 +1930,9 @@ def api_panel_check():
 @app.route("/api/panel/update", methods=["POST"])
 @login_required
 def api_panel_update():
-    d = request.get_json(force=True) or {}
-    r = pupdate.apply(d.get("url"))
+    if not pupdate:
+        return jsonify(ok=False, msg="ماژول آپدیت بارگذاری نشده"), 500
+    r = pupdate.apply()
     if security:
         security.audit("panel_update", str(r.get("ok")))
     return jsonify(r)
@@ -1730,7 +1970,7 @@ def api_bypass_save():
 def api_history():
     if not history:
         return jsonify(ok=False, msg="ماژول history بارگذاری نشده"), 500
-    days = int(request.args.get("days", 7) or 7)
+    days = _int(request.args.get("days"), 7, 1, 90)
     return jsonify(daily=history.summary(days), hourly=history.hourly(24),
                    events=history.events(60))
 
@@ -1802,11 +2042,15 @@ def api_fallback_status():
 @login_required
 def api_udp_status():
     binp = env().get("TUN2SOCKS_BIN", "/usr/local/bin/tun2socks")
-    r = subprocess.run(["systemctl", "is-active", "tun2socks"],
-                       capture_output=True, text=True, timeout=10)
+    try:
+        r = subprocess.run(["systemctl", "is-active", "tun2socks"],
+                           capture_output=True, text=True, timeout=10)
+        svc = (r.stdout or "").strip()
+    except Exception:
+        svc = "unknown"
     return jsonify(enabled=env().get("UDP_RELAY", "1") == "1",
                    installed=os.path.exists(binp),
-                   service=(r.stdout or "").strip())
+                   service=svc)
 
 
 # ============================================================

@@ -269,7 +269,7 @@
   <button id="langBtn" class="sm ghost" onclick="switchLang()"
           title="{{ t.get('lang.other', 'English') }}">{{ 'EN' if lang != 'en' else 'فا' }}</button>
   <button id="themeBtn" class="sm ghost" onclick="toggleTheme()" title="{{ t.get('common.light', 'روشن') }}/{{ t.get('common.dark', 'تاریک') }}">☾</button>
-  <a href="/logout">{{ t.get('common.logout', 'خروج') }}</a>
+  <a href="#" onclick="doLogout();return false">{{ t.get('common.logout', 'خروج') }}</a>
 </header>
 
 <div class="wrap">
@@ -306,6 +306,10 @@
   <main>
     <!-- ============ داشبورد ============ -->
     <section id="view-dashboard">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;border:1px solid currentColor;border-radius:10px;padding:12px;margin-bottom:12px">
+        <span id="modeText">…</span>
+        <button class="sm primary" id="modeBtn" onclick="toggleMode()">…</button>
+      </div>
       <div class="grid" style="margin-bottom:16px">
         <div class="stat"><div class="k">هسته Xray</div>
           <div class="v"><span id="st-core" class="badge off">…</span></div></div>
@@ -571,14 +575,54 @@
       <div class="card">
         <h2>{{ t.get('cf.title', 'اسکن IP کلودفلر') }}</h2>
         <p class="muted" style="margin:0 0 12px">{{ t.get('cf.desc', 'IPهای تمیز کلودفلر را پیدا می‌کند: پینگ، TLS، سرعت دانلود و Colo.') }}</p>
+        <p class="muted" style="margin:0 0 10px;line-height:1.9">
+          برای فیلترینگ شدید ایران: حالت <b>مستقیم از WAN</b> را انتخاب کن تا هر IP از همان مسیری تست شود که کلاینت‌های ایرانی دارند
+          (کاربر <code>fgscan</code>؛ بعد از به‌روزرسانی یک بار <code>install.sh</code> را اجرا کن).
+          اگر این سرور خارج از ایران است، حالت <b>از تونل Xray</b> را بزن.
+          اگر SNI دامنهٔ خودت روی کلودفلر است، آن را در کادر SNI بگذار؛ بعضی فیلترها فقط دامنه‌های خاص را رد می‌کنند.
+        </p>
+        <div class="card" style="background:var(--card2);margin:0 0 14px">
+          <b>اسکن چطور کار می‌کند؟</b>
+          <ol class="muted" style="margin:8px 0 0;padding-inline-start:20px;line-height:2">
+            <li>IPها از رنج‌های انتخاب‌شده انتخاب می‌شوند؛ IPهای /32 لیست‌های تمیز و رنج‌های کوچک ۷۵٪ سهم دارند.</li>
+            <li>برای هر IP همهٔ پورت‌های داده‌شده با TCP تست می‌شوند.</li>
+            <li>روی هر IP پاسخ‌ده، TLS واقعی با SNI داده‌شده تست می‌شود؛ اگر پورت اول رد شد، پورت‌های باز دیگر همان IP امتحان می‌شوند.</li>
+            <li>از IPهای TLSسالم، <code>/cdn-cgi/trace</code> گرفته می‌شود؛ پاسخ 200 با <code>colo</code> = تمیز، 403/1020/429/503 یا بدون <code>colo</code> = آلوده.</li>
+            <li>IPهای تمیز دوباره برای پایداری تست می‌شوند و از IPهای برتر دانلود واقعی گرفته می‌شود.</li>
+          </ol>
+          <p class="muted" style="margin:8px 0 0;line-height:1.9">
+            <b>نتیجه کجا استفاده می‌شود؟</b> IP تمیز فقط به لینک Xray می‌خورد که دامنه‌اش روی کلودفلر است
+            (مثل <code>vless://...@site.example.com:443</code>). دکمهٔ «اعمال» آدرس آن لینک را با این IP عوض می‌کند
+            و SNI/Host همان دامنهٔ خودت می‌ماند. <b>در سایفون استفاده نمی‌شود</b>؛ سایفون سرورهایش را از فهرست امضاشدهٔ خودش می‌گیرد و IP لبه ندارد.
+          </p>
+        </div>
         <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:10px">
           <label style="min-width:120px">تعداد IP
-            <input id="cfCount" type="number" value="120" min="10" max="50000" style="width:90px"></label>
+            <input id="cfCount" type="number" value="120" min="10" max="20000" style="width:90px"></label>
           <label>پورت‌ها
-            <input id="cfPorts" dir="ltr" value="443" style="width:170px" placeholder="443,2053,8443"></label>
+            <input id="cfPorts" dir="ltr" value="443,2053,2083,2087,2096,8443" style="width:230px" placeholder="443,2053,8443"></label>
+          <label>مسیر اسکن
+            <select id="cfVia" style="width:auto">
+              <option value="direct">مستقیم از WAN (ایران)</option>
+              <option value="tunnel">از تونل Xray (خارج از ایران)</option>
+            </select></label>
+          <label>SNI / دامنه تست
+            <input id="cfSni" dir="ltr" value="cloudflare.com" style="width:190px" placeholder="cloudflare.com"></label>
           <label>سنجش سرعت
             <input id="cfDeep" type="number" value="8" min="1" max="20" style="width:70px"></label>
           <label class="chk"><input type="checkbox" id="cfSpeed" checked> دانلود واقعی</label>
+        </div>
+        <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <label>Timeout (ثانیه)
+            <input id="cfTimeout" type="number" value="3" min="1" max="10" step="0.5" style="width:80px"></label>
+          <label>هم‌زمانی
+            <input id="cfConc" type="number" value="64" min="8" max="128" style="width:80px"></label>
+          <label>تلاش TLS
+            <input id="cfRetries" type="number" value="2" min="1" max="4" style="width:70px"></label>
+          <label>مدت تست سرعت
+            <input id="cfSpeedSec" type="number" value="6" min="3" max="20" style="width:70px"></label>
+          <label>حداقل سرعت (Mbps)
+            <input id="cfMinSpeed" type="number" value="0" min="0" step="0.5" style="width:80px"></label>
           <button class="primary" onclick="cfScan()">شروع اسکن</button>
           <button onclick="cfLoad()">نمایش آخرین نتیجه</button>
           <span class="muted" id="cfMsg"></span>
@@ -613,8 +657,8 @@
           <span class="muted" id="cfSelMsg"></span>
         </div>
         <div class="fld" style="margin-bottom:8px">
-          <label>افزودن رنج دستی <span class="muted">(CIDR، با کاما یا فاصله)</span></label>
-          <input id="cfSelAdd" dir="ltr" placeholder="104.16.0.0/13, 172.64.0.0/13">
+          <label>افزودن رنج/IP دستی <span class="muted">(CIDR یا IP تکی مثل 104.16.1.2 — با کاما یا فاصله)</span></label>
+          <input id="cfSelAdd" dir="ltr" placeholder="104.16.0.0/13, 104.16.1.2, 172.64.0.0/13">
         </div>
         <div class="row" style="margin-bottom:10px">
           <button class="sm" onclick="cfSelAddManual()">افزودن به فهرست</button>
@@ -623,8 +667,17 @@
       </div>
       <div class="card">
         <h2>نتیجه <span class="muted" id="cfMeta"></span></h2>
+        <div class="row" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
+          <label>لینک Xray برای اعمال IP
+            <select id="cfLink" style="min-width:240px"></select></label>
+          <button class="primary" onclick="cfApply(null, null)">اعمال بهترین IP روی این لینک</button>
+        </div>
+        <p class="muted" id="cfApplyHint" style="margin:0 0 10px;line-height:1.9">
+          IP تمیز جای آدرس (host) لینک را می‌گیرد؛ SNI و Host همان دامنهٔ خودت می‌ماند.
+          فقط لینک‌های Xray با TLS (VLESS/VMess/Trojan، نه REALITY) در این فهرست هستند.
+        </p>
         <table>
-          <thead><tr><th>#</th><th>IP</th><th>پورت</th><th>TCP</th><th>TLS</th><th>Colo</th><th>سرعت</th><th>امتیاز</th><th>وضعیت</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>IP</th><th>پورت</th><th>TCP</th><th>TLS</th><th>Colo</th><th>سرعت</th><th>پایداری</th><th>امتیاز</th><th>وضعیت</th><th></th></tr></thead>
           <tbody id="cfBody"></tbody>
         </table>
       </div>
@@ -763,7 +816,7 @@
         <div class="row" style="margin-bottom:14px">
           <button class="primary" onclick="autoBest()">انتخاب خودکار بهترین</button>
           <button onclick="pingAll()">پینگ همه</button>
-          <button onclick="testAll()">تست کامل (TCP + TLS + هسته)</button>
+          <button onclick="testAll()">تست کامل (TCP + TLS + اتصال واقعی)</button>
           <button class="ghost" onclick="testTunnel()">تست اتصال خروجی</button>
           <span class="muted" id="outMsg"></span>
         </div>
@@ -925,8 +978,10 @@
     <section id="view-cdn" hidden>
       <div class="card">
         <h2>CDNهای لبه — پینگ دامنه</h2>
-        <p class="muted" style="margin:0 0 14px">
-          این دامنه‌ها به عنوان SNI/Host پیش‌فرض استفاده می‌شوند وقتی لینک مقدار SNI ندارد.
+        <p class="muted" style="margin:0 0 14px;line-height:1.9">
+          این صفحه فقط پینگ دامنه‌های CDN را نشان می‌دهد تا ببینی کدام CDN از این شبکه در دسترس است.
+          این دامنه‌ها SNI/Host لینک‌های Xray هستند وقتی لینک SNI ندارد و به سایفون مربوط نیستند.
+          برای پیدا کردن IP تمیز کلودفلر و اعمال آن روی لینک، به صفحهٔ «اسکن IP کلودفلر» برو.
         </p>
         <div class="row" style="margin-bottom:14px">
           <button class="primary" onclick="loadCdn()">پینگ مجدد</button>
@@ -977,33 +1032,12 @@
       </div>
 
       <div class="card">
-        <h2>IP لبه سایفون — دستی یا اتوماتیک</h2>
-        <div class="row" style="margin-bottom:14px">
-          <label class="chk"><input type="radio" name="edgeMode" value="auto" onchange="onEdgeMode()"> اتوماتیک</label>
-          <label class="chk"><input type="radio" name="edgeMode" value="manual" onchange="onEdgeMode()"> دستی</label>
-        </div>
-        <div id="edgeManual" hidden>
-          <div class="grid2">
-            <div>
-              <div class="fld"><label>IP لبه</label><input id="edgeIp" placeholder="203.0.113.10"></div>
-              <div class="fld"><label>پورت</label><input id="edgePort" type="number" value="443"></div>
-            </div>
-            <div>
-              <div class="fld"><label>دامنه Fronting</label>
-                <input id="edgeFront" placeholder="مثلاً www.bing.com"></div>
-              <div class="fld"><label>SNI</label><input id="edgeSni" placeholder="اختیاری"></div>
-            </div>
-          </div>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <button class="primary" onclick="saveEdge()">ذخیره و اعمال</button>
-          <button onclick="discoverEdges()">کشف و پینگ لبه‌ها</button>
-          <span class="muted" id="edgeMsg"></span>
-        </div>
-        <table style="margin-top:16px">
-          <thead><tr><th>IP لبه</th><th>پورت</th><th>پینگ</th><th></th></tr></thead>
-          <tbody id="edgeBody"></tbody>
-        </table>
+        <h2>سرورهای سایفون</h2>
+        <p class="muted" style="margin:0;line-height:1.9">
+          سایفون سرورهایش را از فهرست امضاشدهٔ خودش می‌گیرد و IP تمیز کلودفلر در آن استفاده نمی‌شود.
+          سایفون «IP لبه CDN» ندارد؛ برای عبور از فیلترینگ شدید با IP تمیز، از صفحهٔ «اسکن IP کلودفلر»
+          یک IP بگیر و روی لینک Xray خودت اعمال کن. در سایفون فقط کشور خروجی و روشن/خاموش بودن هسته را می‌توانی تنظیم کنی.
+        </p>
       </div>
     </section>
 
@@ -1349,10 +1383,10 @@ function loadLimits() {
       <td><span class="badge ${c.blocked ? 'off' : 'on'}">
         ${c.blocked ? '{{ t.get("limits.blocked", "مسدود") }}' : '{{ t.get("limits.free", "آزاد") }}'}</span></td>
       <td style="white-space:nowrap">
-        <button class="sm ghost" onclick="toggleLimit('${esc(c.ip)}', ${c.blocked ? 'false' : 'true'})">
+        <button class="sm ghost" onclick="toggleLimit('${jsq(c.ip)}', ${c.blocked ? 'false' : 'true'})">
           ${c.blocked ? '{{ t.get("btn.enable", "فعال") }}' : '{{ t.get("btn.disable", "غیرفعال") }}'}</button>
-        <button class="sm ghost" onclick="resetLimit('${esc(c.ip)}')">↺</button>
-        <button class="sm ghost" onclick="delLimit('${esc(c.ip)}')">✕</button>
+        <button class="sm ghost" onclick="resetLimit('${jsq(c.ip)}')">↺</button>
+        <button class="sm ghost" onclick="delLimit('${jsq(c.ip)}')">✕</button>
       </td></tr>`).join('');
   });
 }
@@ -1394,7 +1428,7 @@ function loadBackup() {
       <td style="white-space:nowrap">
         <a class="sm ghost" href="/api/backup/${encodeURIComponent(b.file)}/download">
           {{ t.get("btn.download", "دانلود") }}</a>
-        <button class="sm ghost" onclick="restoreBackup('${esc(b.file)}')">
+        <button class="sm ghost" onclick="restoreBackup('${jsq(b.file)}')">
           {{ t.get("btn.restore", "بازگردانی") }}</button>
       </td></tr>`).join('');
   });
@@ -1485,13 +1519,43 @@ function toast(msg, err) {
   _tt = setTimeout(() => t.className = 'toast', 3200);
 }
 const api = (u, o) => fetch(u, o).then(r => r.json()).catch(e => ({ok:false, msg:String(e)}));
+function doLogout() {
+  fetch('/logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})
+    .finally(() => { location.href = '/login'; });
+}
 let DHCPS = null, DDNS = null, DDNSPROV = [];
 let LINKS = [], SUBS = [];
 const fmtMB = n => (n/1048576).toFixed(2) + ' MB/s';
 function esc(v) {
   var s = String(v == null ? '' : v);
-  var o = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '&quot;': '&quot;' };
-  return s.replace(/[&<>]/g, function (c) { return o[c]; });
+  var o = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return s.replace(/[&<>"']/g, function (c) { return o[c]; });
+}
+// برای مقدار داخل رشته‌ی JS در onclick (مرورگر اول HTML را رمزگشایی می‌کند)
+function jsq(v) {
+  return String(v == null ? '' : v).replace(/[^A-Za-z0-9 _.:\/-]/g, function (c) {
+    return '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4);
+  });
+}
+async function loadMode() {
+  const r = await api('/api/mode');
+  if (!r || !r.ok) return;
+  $('modeText').textContent = r.direct
+    ? '🌐 اینترنت مستقیم: هیچ خروجی فعال نیست و کاربران LAN با IP واقعی شما وصل‌اند'
+    : '🛡 حالت تونل: ترافیک کاربران LAN از خروجی فعال رد می‌شود';
+  $('modeBtn').textContent = r.direct ? 'بازگشت به تونل' : 'روشن‌کردن اینترنت مستقیم';
+  $('modeBtn').dataset.direct = r.direct ? '1' : '';
+}
+async function toggleMode() {
+  const on = !$('modeBtn').dataset.direct;
+  if (!confirm(on ? 'همه‌ی خروجی‌ها خاموش شوند و کاربران LAN بدون تونل (با IP واقعی) وصل شوند؟'
+                  : 'خروجی تونل دوباره فعال شود؟')) return;
+  $('modeBtn').disabled = true;
+  const r = await api('/api/mode', {method:'POST', headers:{'Content-Type':'application/json'},
+                                    body: JSON.stringify({direct: on})});
+  $('modeBtn').disabled = false;
+  toast(r.ok ? 'اعمال شد' : (r.msg || 'خطا'), !r.ok);
+  loadMode();
 }
 
 function latClass(ms) {
@@ -1662,9 +1726,9 @@ async function loadNet() {
       </div>
       <div><div class="lbl">نام نمایشی</div>
         <input value="${esc(aliases[i.name] || '')}" placeholder="${esc(i.name)}"
-               onchange="setAlias('${esc(i.name)}', this.value)"></div>
+               onchange="setAlias('${jsq(i.name)}', this.value)"></div>
       <div><div class="lbl">نقش</div>
-        <select onchange="setRole('${esc(i.name)}', this.value)">
+        <select onchange="setRole('${jsq(i.name)}', this.value)">
           ${['none','wan','lan','wifi'].map(r =>
             `<option value="${r}" ${roles[i.name] === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}
         </select></div>
@@ -1832,7 +1896,7 @@ async function scanWifi() {
       <td>${'▮'.repeat(n.bars)}${'▯'.repeat(4 - n.bars)} <span class="muted">${n.signal} dBm</span></td>
       <td>${esc(n.band)} GHz</td>
       <td>${n.security && n.security.length ? '🔒 ' + n.security.join('/') : 'باز'}</td>
-      <td><button class="ghost" onclick="useSsid('${esc(n.ssid || '')}')">استفاده</button></td>
+      <td><button class="ghost" onclick="useSsid('${jsq(n.ssid || '')}')">استفاده</button></td>
     </tr>`).join('')
     : '<tr><td colspan="5" class="muted">شبکه‌ای پیدا نشد</td></tr>';
 }
@@ -1859,32 +1923,11 @@ async function loadPsiphonCfg() {
   const st = d.status;
   $('psiRegion').innerHTML = (d.regions || []).map(r =>
     `<option value="${r.code}" ${st.region === r.code ? 'selected' : ''}>${r.name} — ${r.name_en}</option>`).join('');
-
-  document.querySelectorAll('input[name="edgeMode"]').forEach(x => {
-    x.checked = (x.value === st.edge_mode);
-  });
-  onEdgeMode();
-  if (st.manual_ip) $('edgeIp').value = st.manual_ip;
-  if (st.manual_port) $('edgePort').value = st.manual_port;
-  if (st.fronting) $('edgeFront').value = st.fronting;
-
   $('psiKv').innerHTML = `
     <div><span>کشور خروجی</span><b>${esc(st.region || 'خودکار')}</b></div>
     <div><span>SOCKS</span><b>127.0.0.1:${esc(st.socks_port)}</b></div>
     <div><span>HTTP</span><b>127.0.0.1:${esc(st.http_port)}</b></div>
-    <div><span>حالت لبه</span><b>${st.edge_mode === 'manual' ? 'دستی' : 'اتوماتیک'}</b></div>
     <div><span>SOCKS فعال</span><b>${st.socks_up ? '✓' : '✕'}</b></div>`;
-
-  $('edgeBody').innerHTML = (st.edges || []).length ? st.edges.map(e => `
-    <tr><td style="font-family:ui-monospace,monospace">${esc(e.ip)}</td><td>${esc(e.port)}</td>
-        <td>${latHtml(e.ms)}</td>
-        <td><button class="ghost" onclick="pickEdge('${esc(e.ip)}', ${e.port})">انتخاب</button></td></tr>`).join('')
-    : '<tr><td colspan="4" class="muted">هنوز لبه‌ای کشف نشده</td></tr>';
-}
-
-function onEdgeMode() {
-  const mode = (document.querySelector('input[name="edgeMode"]:checked') || {}).value || 'auto';
-  $('edgeManual').hidden = (mode !== 'manual');
 }
 
 async function saveRegion() {
@@ -1894,32 +1937,6 @@ async function saveRegion() {
   loadPsiphonCfg();
 }
 
-async function saveEdge() {
-  const mode = (document.querySelector('input[name="edgeMode"]:checked') || {}).value || 'auto';
-  const r = await api('/api/psiphon/edge', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({mode, ip: $('edgeIp').value.trim(),
-                          port: parseInt($('edgePort').value || '443', 10),
-                          sni: $('edgeSni').value.trim(), fronting: $('edgeFront').value.trim()})});
-  toast(r.ok ? (r.msg || 'ذخیره شد') : (r.msg || 'خطا'), !r.ok);
-  loadPsiphonCfg();
-}
-
-function pickEdge(ip, port) {
-  $('edgeIp').value = ip;
-  $('edgePort').value = port;
-  document.querySelector('input[name="edgeMode"][value="manual"]').checked = true;
-  onEdgeMode();
-  toast('لبه انتخاب شد — «ذخیره و اعمال» را بزنید');
-}
-
-async function discoverEdges() {
-  $('edgeMsg').textContent = 'در حال تست لبه‌ها…';
-  const r = await api('/api/psiphon/edge/discover', {method:'POST'});
-  $('edgeMsg').textContent = '';
-  if (!r.ok) { toast(r.msg || 'ناموفق', true); return; }
-  toast(r.edges.length + ' لبه سالم پیدا شد');
-  loadPsiphonCfg();
-}
 
 /* ---------------- core ---------------- */
 async function coreAct(a) {
@@ -2211,9 +2228,9 @@ async function loadVpn(){
         ${esc(p.server || p.iface || p.source || '—')}</td>
       <td>${p.active ? '<span class="badge on">فعال</span>' : '<span class="badge off">خاموش</span>'}</td>
       <td style="white-space:nowrap">
-        <button class="sm primary" onclick="vpnUp('${p.id}')">اتصال</button>
-        <button class="sm" onclick="vpnDown('${p.id}')">قطع</button>
-        <button class="sm danger" onclick="vpnDel('${p.id}')">حذف</button>
+        <button class="sm primary" onclick="vpnUp('${jsq(p.id)}')">اتصال</button>
+        <button class="sm" onclick="vpnDown('${jsq(p.id)}')">قطع</button>
+        <button class="sm danger" onclick="vpnDel('${jsq(p.id)}')">حذف</button>
       </td>
     </tr>`).join('')
     : `<tr><td colspan="5"><div class="empty"><b>هیچ پروفایل VPN ندارید</b>
@@ -2315,9 +2332,9 @@ async function loadLinks() {
       <td>${latHtml(i.ping_ms)}</td>
       <td class="muted" style="font-size:11px">${esc((i.source||'').replace('sub:','ساب '))}</td>
       <td style="white-space:nowrap">
-        <button class="sm primary" onclick="activateLink('${i.id}')">فعال‌سازی</button>
-        <button class="sm" onclick="pingOne('${i.id}', this)">پینگ</button>
-        <button class="sm danger" onclick="delLink('${i.id}')">حذف</button>
+        <button class="sm primary" onclick="activateLink('${jsq(i.id)}')">فعال‌سازی</button>
+        <button class="sm" onclick="pingOne('${jsq(i.id)}', this)">پینگ</button>
+        <button class="sm danger" onclick="delLink('${jsq(i.id)}')">حذف</button>
       </td>
     </tr>`).join('')
     : `<tr><td colspan="6"><div class="empty"><b>${filtered ? 'نتیجه‌ای برای این فیلتر نیست' : 'هیچ لینکی ثبت نشده'}</b>
@@ -2361,7 +2378,7 @@ async function testAll() {
   const r = await api('/api/links/test', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
   if (!r.ok) { toast(r.msg || 'خطا', true); return; }
   const ok = (r.results || []).filter(x => x.core_ok).length;
-  $('outMsg').textContent = `${r.count} لینک تست شد — ${r.alive} پاسخ داد — ${ok} کانفیگ سالم`;
+  $('outMsg').textContent = `${r.count} لینک تست شد — ${r.alive} پاسخ TCP داد — ${ok} اتصال واقعی برقرار کرد`;
   toast(`تست کامل شد: ${r.alive} پاسخ‌ده از ${r.count}`);
   loadLinks(); loadOutbounds(); refreshOutboundSummary();
 }
@@ -2372,7 +2389,7 @@ async function testOne(id) {
   const bits = [`TCP: ${t.tcp_ms != null ? t.tcp_ms + 'ms' : 'بدون پاسخ'}`];
   if (t.tls_ms != null) bits.push(`TLS: ${t.tls_ms}ms`);
   if (t.path_ms != null) bits.push(`مسیر: ${t.path_ms}ms`);
-  bits.push(t.core_ok === true ? 'کانفیگ سالم ✓' : (t.core_ok === false ? 'کانفیگ خطا ✗' : 'هسته نصب نیست'));
+  bits.push(t.core_ok === true ? 'اتصال واقعی ✓' : (t.core_ok === false ? 'اتصال ناموفق/کانفیگ خطا ✗' : 'هسته نصب نیست'));
   toast(bits.join(' · '), !(t.core_ok !== false && t.tcp_ms != null));
   loadLinks();
 }
@@ -2413,7 +2430,7 @@ async function loadOutbounds() {
       <td>${protoPill(i.protocol)}</td>
       <td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:11.5px">${esc(i.host)}:${i.port}</td>
       <td>${latHtml(i.ping_ms)}</td>
-      <td><button class="sm primary" onclick="activateLink('${i.id}')">انتخاب</button></td>
+      <td><button class="sm primary" onclick="activateLink('${jsq(i.id)}')">انتخاب</button></td>
     </tr>`).join('')
     : `<tr><td colspan="5"><div class="empty"><b>خروجی سالمی نیست</b>ابتدا «پینگ همه» را بزنید</div></td></tr>`;
 }
@@ -2448,8 +2465,8 @@ async function loadSubs() {
       <td><span class="badge info">${s.count || 0}</span></td>
       <td class="muted">${s.last_fetch ? new Date(s.last_fetch*1000).toLocaleString('fa-IR') : '—'}</td>
       <td style="white-space:nowrap">
-        <button class="sm" onclick="refreshSub('${s.id}')">به‌روزرسانی</button>
-        <button class="sm danger" onclick="delSub('${s.id}')">حذف</button>
+        <button class="sm" onclick="refreshSub('${jsq(s.id)}')">به‌روزرسانی</button>
+        <button class="sm danger" onclick="delSub('${jsq(s.id)}')">حذف</button>
       </td>
     </tr>`).join('')
     : `<tr><td colspan="5"><div class="empty"><b>ساب‌اسکرایبی اضافه نشده</b>
@@ -2519,7 +2536,7 @@ async function loadClients() {
   $('clientsBody').innerHTML = (list && list.length) ? list.map(ip => `
     <tr><td style="direction:ltr;text-align:left;font-family:ui-monospace,monospace">${esc(ip)}</td>
         <td><span class="badge on">فعال</span></td>
-        <td><button class="sm danger" onclick="delClient('${ip}')">حذف</button></td></tr>`).join('')
+        <td><button class="sm danger" onclick="delClient('${jsq(ip)}')">حذف</button></td></tr>`).join('')
     : `<tr><td colspan="3"><div class="empty"><b>کلاینتی ثبت نشده</b>IP اضافه کنید</div></td></tr>`;
 }
 async function addClient() {
@@ -2541,7 +2558,7 @@ async function loadUsers() {
   $('usersBody').innerHTML = (list || []).map(u => `
     <tr><td>${esc(u)}</td>
         <td>${u === 'admin' ? '<span class="muted">—</span>' :
-             `<button class="sm danger" onclick="delUser('${esc(u)}')">حذف</button>`}</td></tr>`).join('');
+             `<button class="sm danger" onclick="delUser('${jsq(u)}')">حذف</button>`}</td></tr>`).join('');
 }
 async function addUser() {
   const u = $('nu').value.trim(), p = $('np').value;
@@ -2607,7 +2624,7 @@ async function dnsSuggest(which) {
       <td>${latHtml(x.dns_ms)}</td>
       <td>${latHtml(x.tcp_ms)}</td>
       <td class="muted" style="font-size:11.5px">${esc(x.note || '')}</td>
-      <td>${x.ok ? `<button class="sm primary" onclick="dnsUse('${which}','${esc(x.ip)}','${esc(x.ip2)}')">انتخاب</button>` : '<span class="muted">بدون پاسخ</span>'}</td>
+      <td>${x.ok ? `<button class="sm primary" onclick="dnsUse('${jsq(which)}','${jsq(x.ip)}','${jsq(x.ip2)}')">انتخاب</button>` : '<span class="muted">بدون پاسخ</span>'}</td>
     </tr>`).join('') + '</tbody></table>';
 }
 function dnsUse(which, ip, ip2) {
@@ -2751,30 +2768,47 @@ async function ddnsNow() {
 }
 
 /* ================= اسکن IP کلودفلر ================= */
+let CF_LINKS = [];
+let CF_LAST_RES = null;
+function cfRenderLinks() {
+  const sel = $('cfLink'); if (!sel) return;
+  if (!CF_LINKS.length) {
+    sel.innerHTML = '<option value="">— لینک مناسب کلودفلر نیست —</option>';
+    return;
+  }
+  sel.innerHTML = CF_LINKS.map(l => `<option value="${esc(l.id)}" ${l.active ? 'selected' : ''}>${esc(l.name || l.host)} (${esc(l.protocol)}${l.active ? ' — فعال' : ''})</option>`).join('');
+}
 function cfRender(res) {
+  CF_LAST_RES = res || null;
   const rows = (res && res.rows) || [];
   $('cfMeta').textContent = res && res.ts
-    ? `(${rows.length} نتیجه از ${res.tested} IP تست‌شده — ${new Date(res.ts*1000).toLocaleString('fa-IR')})`
-    : '';
-  $('cfBody').innerHTML = rows.length ? rows.map((r, i) => `<tr>
+    ? `(${rows.length} سالم از ${res.tls_ok != null ? res.tls_ok : '—'} TLS سالم / ${res.tested || '—'} تست — مسیر ${res.via === 'tunnel' ? 'تونل' : 'مستقیم'} — SNI ${res.sni || '—'}${res.dirty_count ? ' — ' + res.dirty_count + ' آلوده' : ''}${res.elapsed ? ' — ' + res.elapsed + ' ثانیه' : ''} — ${new Date(res.ts*1000).toLocaleString('fa-IR')})`
+    : (res && res.msg ? '(' + res.msg + ')' : '');
+  $('cfBody').innerHTML = rows.length ? rows.map((r, i) => `    <tr>
       <td>${i + 1}</td>
-      <td dir="ltr" style="font-family:ui-monospace,monospace">${esc(r.ip)}</td>
+      <td dir="ltr" style="font-family:ui-monospace,monospace">${esc(r.ip)}${i === 0 ? ' <span class="badge on">بهترین</span>' : ''}</td>
       <td dir="ltr">${r.port || 443}</td>
       <td>${latHtml(r.tcp_ms)}</td>
       <td>${latHtml(r.tls_ms)}</td>
       <td dir="ltr">${esc(r.colo || '—')}</td>
       <td>${r.speed_mbps != null ? r.speed_mbps + ' Mbps' : '—'}</td>
+      <td>${r.stable === false ? '<span class="badge off">ناپایدار</span>' : (r.stable === true ? '<span class="badge on">پایدار</span>' : '—')}</td>
       <td><b>${r.score != null ? r.score : '—'}</b></td>
       <td>${r.dirty ? '<span class="badge off">آلوده</span>' : '<span class="badge on">تمیز</span>'}</td>
-      <td><button class="sm ghost" onclick="cfCopy('${esc(r.ip)}', ${r.port || 443})">کپی</button></td>
+      <td><button class="sm primary" onclick="cfApply('${jsq(r.ip)}', ${r.port || 443})">اعمال</button>
+          <button class="sm ghost" onclick="cfCopy('${jsq(r.ip)}', ${r.port || 443})">کپی</button></td>
     </tr>`).join('')
-    : '<tr><td colspan="10" class="muted">نتیجه‌ای نیست — اسکن را شروع کنید</td></tr>';
+    : '<tr><td colspan="11" class="muted">نتیجه‌ای نیست — اسکن را شروع کنید</td></tr>';
 }
 async function cfLoad() {
   const r = await api('/api/cfscan');
   if (r.cached) cfRender(r.cached);
   if (r.sources) cfRenderSources(r.sources, r.all);
   if (r.selected) CF_SELECTED = r.selected;
+  if (r.links) { CF_LINKS = r.links; cfRenderLinks(); }
+  if (r.direct_ready === false) {
+    $('cfMsg').textContent = 'کاربر fgscan نیست؛ برای اسکن مستقیم install.sh را دوباره اجرا کن یا حالت تونل را انتخاب کن';
+  }
   if (r.job && r.job.running) cfPoll();
 }
 let CF_SELECTED = [];
@@ -2789,7 +2823,7 @@ function cfRenderSources(list, all) {
       <td>${s.official ? '<span class="badge on">رسمی</span>' : '<span class="badge off">غیررسمی</span>'}</td>
       <td dir="ltr">${s.count || 0}</td>
       <td dir="ltr">${s.ts ? new Date(s.ts * 1000).toLocaleString('fa-IR') : '—'}</td>
-      <td><button class="sm ghost" onclick="cfFetchSources('${esc(s.id)}')">به‌روزرسانی</button></td>
+      <td><button class="sm ghost" onclick="cfFetchSources('${jsq(s.id)}')">به‌روزرسانی</button></td>
     </tr>`).join('')
     : '<tr><td colspan="5" class="muted">منبعی نیست</td></tr>';
 }
@@ -2818,6 +2852,8 @@ async function cfLoadRanges() {
   if (!r.ok) return;
   CF_RANGES = r.ranges || [];
   CF_SELECTED = r.selected || [];
+  // رنج‌ها/IPهای دستی انتخاب‌شده هم باید در فهرست دیده شوند
+  CF_SELECTED.forEach(x => { if (!CF_RANGES.includes(x)) CF_RANGES.push(x); });
   cfRenderRanges();
 }
 function cfRenderRanges() {
@@ -2826,7 +2862,7 @@ function cfRenderRanges() {
   const box = $('cfRangeBox');
   if (!box) return;
   box.innerHTML = CF_RANGES.length ? CF_RANGES.map(x => `<label style="display:block;cursor:pointer;padding:1px 0">
-      <input type="checkbox" ${sel.has(x) ? 'checked' : ''} onchange="cfToggleRange('${esc(x)}', this.checked)" style="width:auto;margin-right:6px">
+      <input type="checkbox" ${sel.has(x) ? 'checked' : ''} onchange="cfToggleRange('${jsq(x)}', this.checked)" style="width:auto;margin-right:6px">
       <span dir="ltr">${esc(x)}</span></label>`).join('')
     : '<div class="muted">رنجی نیست — ابتدا منابع را دانلود کن</div>';
 }
@@ -2852,13 +2888,25 @@ async function cfSaveSel() {
   const r = await api('/api/cfscan/ranges', {method:'POST', headers:{'Content-Type':'application/json'},
                                             body: JSON.stringify({ranges: CF_SELECTED})});
   $('cfSelMsg').textContent = r.msg || '';
-  if (r.ok) toast(r.msg || 'ذخیره شد');
+  if (r.ok) {
+    toast(r.msg || 'ذخیره شد');
+    if (r.selected) { CF_SELECTED = r.selected; CF_RANGES = CF_RANGES.concat(r.selected.filter(x => !CF_RANGES.includes(x))); }
+  }
   cfRenderRanges();
 }
 async function cfScan() {
   const ports = ($('cfPorts').value || '443').split(/[\s,]+/).filter(Boolean).map(Number);
-  const body = {count: +$('cfCount').value || 120, ports: ports.length ? ports : [443],
-                deep: +$('cfDeep').value || 8, speed: $('cfSpeed').checked};
+  const body = {count: +$('cfCount').value || 120,
+                ports: ports.length ? ports : [443],
+                deep: +$('cfDeep').value || 8,
+                speed: $('cfSpeed').checked,
+                via: $('cfVia').value || 'direct',
+                sni: ($('cfSni').value || 'cloudflare.com').trim(),
+                timeout: +$('cfTimeout').value || 3,
+                concurrency: +$('cfConc').value || 64,
+                retries: +$('cfRetries').value || 2,
+                speed_seconds: +$('cfSpeedSec').value || 6,
+                min_speed: +$('cfMinSpeed').value || 0};
   if (CF_SELECTED.length) body.ranges = CF_SELECTED;
   $('cfLog').hidden = false;
   $('cfLog').textContent = 'در حال شروع…';
@@ -2877,11 +2925,27 @@ function cfPoll() {
       $('cfLog').textContent = (r.job.log || []).join('\n') || '…';
       if (!r.job.running) {
         clearInterval(CF_TIMER); CF_TIMER = null;
-        if (r.job.result) cfRender(r.job.result);
+        if (r.job.result) {
+          cfRender(r.job.result);
+          if (r.job.result.msg) $('cfMsg').textContent = r.job.result.msg;
+          cfLoad();
+        }
         toast('اسکن تمام شد');
       }
     }
   }, 2000);
+}
+async function cfApply(ip, port) {
+  const res = CF_LAST_RES || {};
+  if (ip == null && res.best) { ip = res.best.ip; port = res.best.port || 443; }
+  if (!ip) { toast('اول اسکن کن یا یک IP از جدول انتخاب کن', true); return; }
+  const link_id = $('cfLink') ? $('cfLink').value : '';
+  if (!link_id) { toast('لینک مناسبی نیست؛ اول در «لینک‌ها» یک لینک TLS/کلودفلری اضافه کن', true); return; }
+  const sni = res.sni || ($('cfSni') ? $('cfSni').value.trim() : '');
+  const r = await api('/api/cfscan/apply', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ip, port: port || 443, sni, link_id})});
+  toast(r.msg || (r.ok ? 'اعمال شد' : 'خطا'), !r.ok);
+  if (r.ok) cfLoad();
 }
 function cfCopy(ip, port) {
   // فقط IP کپی می‌شود (پورت کپی نمی‌شود)
@@ -2988,6 +3052,8 @@ loadNet();
 loadDhcp();
 loadDdns();
 loadEgress();
+loadMode();
+setInterval(loadMode, 15000);
 setInterval(loadEgress, 120000);
 drawChart([]);
 setInterval(refreshSystem, 5000);
