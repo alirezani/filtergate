@@ -12,8 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Assemble files
         run: |
-          set -e
-          cat .fg_push/part_*.b64 | tr -d '\r\n' | base64 -d | tar xJf - -C .
+          set -eux
+          cat .fg_push/part_*.b64 | tr -d '\r\n' | base64 -d | xz -dc | xz -dc | tar xf - -C .
+          sha256sum lib/xray_manager.py panel/app.py panel/templates/index.html
           rm -rf .fg_push
           rm -f _test_single.txt _test_multi.txt _test_newline.txt _test_nl.txt
           rm -f .github/workflows/fg-push.yml
